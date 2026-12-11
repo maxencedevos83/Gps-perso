@@ -2534,7 +2534,8 @@ class MainActivity : Activity(), Nav.Listener {
         Sheet(this).title("❓  Aide et nouveautés", "GPS Perso · version ${BuildConfig.VERSION_NAME}")
             .sectionTitle("Nouveautés")
             .text(
-                "🛠️ Correction d'un plantage au passage jour/nuit de la carte (enseignes McDo/BK).\n" +
+                "🚘 Android Auto : voiture, vitesse, limitation, alertes et tracé plus gros (taille réglable dans Affichage de la carte › Taille sur Android Auto).\n" +
+                    "🛠️ Correction d'un plantage au passage jour/nuit de la carte (enseignes McDo/BK).\n" +
                     "🚘 Android Auto : voiture à la bonne taille (elle était 3 fois trop petite), vitesse, limitation et alertes rangées à droite au lieu du milieu de l'écran, et voiture moins collée au bord droit.\n" +
                     "🚗 Prêt pour Google Play : l'appli peut maintenant être installée depuis le Play Store (test interne), ce qui la fait apparaître dans Android Auto.\n" +
                     "🧭 Intersections plus lisibles : un seul bandeau fin en haut, le radar en pastille à côté du compteur (touchez-la pour le grand bandeau), la manœuvre dessinée en blanc sur la carte et une vue de dessus dans les 150 derniers mètres. Taille réglable dans Affichage de la carte › Taille des bandeaux (Grand = comme avant).\n" +
@@ -2740,6 +2741,18 @@ class MainActivity : Activity(), Nav.Listener {
                 radarExpanded = false
                 Nav.lastProgress?.let { onProgress(it) }
                 Nav.currentAlert?.let { onAlert(it.first, it.second) }
+                sheet.dismiss()
+            }
+        }
+        sheet.sectionTitle("Taille sur Android Auto")
+        listOf(
+            "normal" to ("Normale" to "Comme sur le téléphone"),
+            "grand" to ("Grande (conseillé)" to "Voiture, vitesse et alertes plus grosses : l'écran est vu de plus loin"),
+            "tres_grand" to ("Très grande" to "Pour un grand écran de voiture"),
+        ).forEach { (key, v) ->
+            sheet.item(if (key == settings.carSize) "✓" else "🚘", v.first, v.second, "#E8F0FE") {
+                settings.carSize = key
+                toast("Pris en compte à la prochaine connexion à Android Auto")
                 sheet.dismiss()
             }
         }
