@@ -48,15 +48,18 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
 
     companion object {
         private const val STYLE_URL = "https://tiles.openfreemap.org/styles/liberty"
-        /** Voiture un peu plus grosse que sur le téléphone : l'écran est plus loin des yeux. */
-        private const val CAR_ICON_BOOST = 1.25f
     }
 
     private var virtualDisplay: VirtualDisplay? = null
     private var presentation: Presentation? = null
     private var mapView: MapView? = null
     private var map: MapLibreMap? = null
-    private var style: Style? = null
+    // Style de carte utilisable : null pendant qu'un autre style (jour/nuit) se charge,
+    // sinon MapLibre lève « Calling getSourceAs when a newer style is loading ».
+    private var loadedStyle: Style? = null
+    private var style: Style?
+        get() = loadedStyle?.takeIf { it.isFullyLoaded }
+        set(value) { loadedStyle = value }
     private var locationReady = false
     private var alertView: TextView? = null
     private var speedView: TextView? = null
@@ -66,6 +69,8 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
     private var height = 0
     private var visible = Rect()
     private var density = 1f
+    /** Agrandissement choisi dans Réglages › Affichage de la carte › Taille sur Android Auto. */
+    private var ui = 1.3f
 
     /** false quand le conducteur a déplacé la carte : bouton « recentrer ». */
     var following = true
@@ -79,6 +84,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         height = container.height
         if (visible.isEmpty) visible = Rect(0, 0, width, height)
         density = container.dpi / 160f
+        ui = Nav.settings.carScale
         val dm = carContext.getSystemService(DisplayManager::class.java)
         val vd = dm.createVirtualDisplay(
             "gps-perso-auto", width, height, container.dpi, surface,
@@ -98,46 +104,46 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         root.addView(mv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         alertView = TextView(ctx).apply {
-            textSize = 20f
+            textSize = 20f * ui
             setTextColor(Color.WHITE)
             setTypeface(typeface, Typeface.BOLD)
-            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setPadding(ds(16), ds(10), ds(16), ds(10))
             visibility = View.GONE
         }
         root.addView(alertView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         speedView = TextView(ctx).apply {
-            textSize = 22f
+            textSize = 22f * ui
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#202124"))
             setTypeface(typeface, Typeface.BOLD)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.WHITE)
-                setStroke(dp(3), Color.parseColor("#DADCE0"))
+                setStroke(ds(3), Color.parseColor("#DADCE0"))
             }
         }
-        root.addView(speedView, FrameLayout.LayoutParams(dp(64), dp(64)))
+        root.addView(speedView, FrameLayout.LayoutParams(ds(64), ds(64)))
         limitView = TextView(ctx).apply {
-            textSize = 20f
+            textSize = 20f * ui
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#202124"))
             setTypeface(typeface, Typeface.BOLD)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.WHITE)
-                setStroke(dp(6), Color.parseColor("#D93025"))
+                setStroke(ds(6), Color.parseColor("#D93025"))
             }
             visibility = View.GONE
         }
-        root.addView(limitView, FrameLayout.LayoutParams(dp(56), dp(56)))
+        root.addView(limitView, FrameLayout.LayoutParams(ds(56), ds(56)))
         cityView = TextView(ctx).apply {
-            textSize = 16f
+            textSize = 16f * ui
             maxLines = 1
             setTextColor(Color.parseColor("#202124"))
             setTypeface(typeface, Typeface.BOLD)
-            setPadding(dp(14), dp(5), dp(14), dp(5))
+            setPadding(ds(14), ds(5), ds(14), ds(5))
             background = GradientDrawable().apply {
-                cornerRadius = dp(14).toFloat()
+                cornerRadius = ds(14).toFloat()
                 setColor(Color.WHITE)
             }
             visibility = View.GONE
@@ -301,7 +307,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         }
         v.text = "⚠  ${alert.title} · ${Geo.formatDistance(distance.coerceAtLeast(0.0))}"
         v.background = GradientDrawable().apply {
-            cornerRadius = dp(14).toFloat()
+            cornerRadius = ds(14).toFloat()
             setColor(Color.parseColor(alert.type.color))
         }
         v.visibility = View.VISIBLE
@@ -310,6 +316,8 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
     // ---------- Dessin ----------
 
     private fun dp(v: Int) = (v * density).toInt()
+    /** dp agrandi selon la taille choisie pour Android Auto. */
+    private fun ds(v: Int) = (v * density * ui).toInt()
 
     private fun updateSpeed(loc: Location) {
         val kmh = if (loc.hasSpeed()) (loc.speed * 3.6f).toInt() else 0
@@ -350,18 +358,18 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         speedView?.layoutParams = (speedView?.layoutParams as? FrameLayout.LayoutParams)?.apply {
             gravity = Gravity.TOP or Gravity.END
             this.rightMargin = rightMargin
-            topMargin = (visible.bottom - margin - dp(64)).coerceAtLeast(0)
+            topMargin = (visible.bottom - margin - ds(64)).coerceAtLeast(0)
         }
         limitView?.layoutParams = (limitView?.layoutParams as? FrameLayout.LayoutParams)?.apply {
             gravity = Gravity.TOP or Gravity.END
-            this.rightMargin = rightMargin + dp(4)
-            topMargin = (visible.bottom - margin - dp(64) - dp(64)).coerceAtLeast(0)
+            this.rightMargin = rightMargin + ds(4)
+            topMargin = (visible.bottom - margin - ds(64) - ds(64)).coerceAtLeast(0)
         }
         // Ville : en bas au centre de la zone libre, entre les cartes et la vitesse
         cityView?.layoutParams = (cityView?.layoutParams as? FrameLayout.LayoutParams)?.apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            leftMargin = (visible.left - (width - visible.right)) / 2 - dp(40)
-            topMargin = (visible.bottom - margin - dp(34)).coerceAtLeast(0)
+            leftMargin = (visible.left - (width - visible.right)) / 2 - ds(40)
+            topMargin = (visible.bottom - margin - ds(34)).coerceAtLeast(0)
         }
         cityView?.requestLayout()
         limitView?.requestLayout()
@@ -374,7 +382,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         s.addLayer(
             LineLayer("route-casing", "route-src").withProperties(
                 PropertyFactory.lineColor(Color.parseColor("#0B57D0")),
-                PropertyFactory.lineWidth(13f),
+                PropertyFactory.lineWidth(13f * ui),
                 PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                 PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
             )
@@ -382,17 +390,17 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         s.addLayer(
             LineLayer("route-line", "route-src").withProperties(
                 PropertyFactory.lineColor(Color.parseColor("#4C8DF6")),
-                PropertyFactory.lineWidth(9f),
+                PropertyFactory.lineWidth(9f * ui),
                 PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                 PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
             )
         )
         // Flèche de la prochaine manœuvre dessinée sur le trajet (comme sur le téléphone)
-        ManeuverArrow.addLayers(s, density, 1.2f)
+        ManeuverArrow.addLayers(s, density, 1.2f * ui)
         s.addSource(GeoJsonSource("dest-src"))
         s.addLayer(
             CircleLayer("dest-layer", "dest-src").withProperties(
-                PropertyFactory.circleRadius(10f),
+                PropertyFactory.circleRadius(10f * ui),
                 PropertyFactory.circleColor(Color.parseColor("#D93025")),
                 PropertyFactory.circleStrokeColor(Color.WHITE),
                 PropertyFactory.circleStrokeWidth(3f),
@@ -402,7 +410,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         s.addSource(GeoJsonSource("alerts-src"))
         s.addLayer(
             CircleLayer("alerts-layer", "alerts-src").withProperties(
-                PropertyFactory.circleRadius(7f),
+                PropertyFactory.circleRadius(7f * ui),
                 PropertyFactory.circleColor(Expression.get("color")),
                 PropertyFactory.circleStrokeColor(Color.WHITE),
                 PropertyFactory.circleStrokeWidth(2f),
@@ -456,12 +464,12 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         // MapLibre lit la densité des icônes sur le bitmap, qui prend celle du TÉLÉPHONE
         // (souvent ×2,75 à ×3,5) alors que la carte de la voiture est en ×1 environ :
         // sans correction, la voiture paraît minuscule. On compense, puis on l'agrandit
-        // un peu (CAR_ICON_BOOST) car l'écran de la voiture est vu de plus loin.
+        // selon le réglage « Taille sur Android Auto » (écran vu de plus loin).
         val probe = android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
         val bitmapDpi = probe.density
         probe.recycle()
         val phoneDensity = if (bitmapDpi > 0) bitmapDpi / 160f else carContext.resources.displayMetrics.density
-        val k = (phoneDensity / density).coerceIn(0.5f, 5f) * CAR_ICON_BOOST
+        val k = (phoneDensity / density).coerceIn(0.5f, 5f) * ui
         val opts = if (icon == null) LocationComponentOptions.builder(ctx).minZoomIconScale(1.0f * k).maxZoomIconScale(1.5f * k).build() else LocationComponentOptions.builder(ctx)
             .gpsDrawable(icon)
             .foregroundDrawable(icon)

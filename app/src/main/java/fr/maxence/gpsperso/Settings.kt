@@ -37,6 +37,21 @@ class Settings(context: Context) {
         get() = prefs.getString("banner_size", "compact") ?: "compact"
         set(v) = prefs.edit().putString("banner_size", v).apply()
 
+    /**
+     * Taille des éléments sur l'écran Android Auto (voiture, vitesse, limitation, alertes, tracé) :
+     * "normal", "grand" (par défaut : l'écran de la voiture est vu de plus loin) ou "tres_grand".
+     */
+    var carSize: String
+        get() = prefs.getString("car_size", "grand") ?: "grand"
+        set(v) = prefs.edit().putString("car_size", v).apply()
+
+    val carScale: Float
+        get() = when (carSize) {
+            "normal" -> 1.0f
+            "tres_grand" -> 1.6f
+            else -> 1.3f
+        }
+
     /** Zones de danger : "toutes", "exces" (seulement si je dépasse la limite) ou "jamais". */
     var dangerMode: String
         get() = prefs.getString("danger_mode", "exces") ?: "exces"
