@@ -76,7 +76,12 @@ class MainActivity : Activity(), Nav.Listener {
 
     private lateinit var mapView: MapView
     private var map: MapLibreMap? = null
-    private var style: Style? = null
+    // Style de carte utilisable : null pendant qu'un autre style (jour/nuit) se charge,
+    // sinon MapLibre lève « Calling getSourceAs when a newer style is loading ».
+    private var loadedStyle: Style? = null
+    private var style: Style?
+        get() = loadedStyle?.takeIf { it.isFullyLoaded }
+        set(value) { loadedStyle = value }
     private var locationReady = false
 
     private lateinit var topContainer: View
@@ -2529,7 +2534,8 @@ class MainActivity : Activity(), Nav.Listener {
         Sheet(this).title("❓  Aide et nouveautés", "GPS Perso · version ${BuildConfig.VERSION_NAME}")
             .sectionTitle("Nouveautés")
             .text(
-                "🚘 Android Auto : voiture à la bonne taille (elle était 3 fois trop petite), vitesse, limitation et alertes rangées à droite au lieu du milieu de l'écran, et voiture moins collée au bord droit.\n" +
+                "🛠️ Correction d'un plantage au passage jour/nuit de la carte (enseignes McDo/BK).\n" +
+                    "🚘 Android Auto : voiture à la bonne taille (elle était 3 fois trop petite), vitesse, limitation et alertes rangées à droite au lieu du milieu de l'écran, et voiture moins collée au bord droit.\n" +
                     "🚗 Prêt pour Google Play : l'appli peut maintenant être installée depuis le Play Store (test interne), ce qui la fait apparaître dans Android Auto.\n" +
                     "🧭 Intersections plus lisibles : un seul bandeau fin en haut, le radar en pastille à côté du compteur (touchez-la pour le grand bandeau), la manœuvre dessinée en blanc sur la carte et une vue de dessus dans les 150 derniers mètres. Taille réglable dans Affichage de la carte › Taille des bandeaux (Grand = comme avant).\n" +
                     "🏙️ Petit bandeau en haut de l'écran avec la ville où tu te trouves (téléphone et Android Auto).\n" +

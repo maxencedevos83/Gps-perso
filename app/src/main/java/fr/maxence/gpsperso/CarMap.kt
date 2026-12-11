@@ -56,7 +56,12 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
     private var presentation: Presentation? = null
     private var mapView: MapView? = null
     private var map: MapLibreMap? = null
-    private var style: Style? = null
+    // Style de carte utilisable : null pendant qu'un autre style (jour/nuit) se charge,
+    // sinon MapLibre lève « Calling getSourceAs when a newer style is loading ».
+    private var loadedStyle: Style? = null
+    private var style: Style?
+        get() = loadedStyle?.takeIf { it.isFullyLoaded }
+        set(value) { loadedStyle = value }
     private var locationReady = false
     private var alertView: TextView? = null
     private var speedView: TextView? = null
