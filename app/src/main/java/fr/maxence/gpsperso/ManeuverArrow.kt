@@ -35,7 +35,11 @@ object ManeuverArrow {
     private val SKIP = setOf(0, 1, 2, 3, 4, 5, 6, 7, 8, 25, 28, 29, 30, 31, 32, 33, 34, 35, 36)
 
     fun addLayers(s: Style, density: Float, scale: Float = 1f) {
-        s.addImage(HEAD_ICON, headBitmap(density * scale))
+        // Densité du bitmap = densité de la carte : sinon MapLibre prend celle du téléphone
+        // et la pointe paraît 2 à 3 fois trop petite sur l'écran de la voiture.
+        val bmp = headBitmap(density * scale)
+        bmp.density = (density * 160).toInt().coerceAtLeast(1)
+        s.addImage(HEAD_ICON, bmp)
         s.addSource(GeoJsonSource(SRC))
         s.addSource(GeoJsonSource(HEAD_SRC))
         s.addLayer(

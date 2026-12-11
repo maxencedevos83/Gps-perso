@@ -48,6 +48,8 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
 
     companion object {
         private const val STYLE_URL = "https://tiles.openfreemap.org/styles/liberty"
+        /** Voiture un peu plus grosse que sur le téléphone : l'écran est plus loin des yeux. */
+        private const val CAR_ICON_BOOST = 1.25f
     }
 
     private var virtualDisplay: VirtualDisplay? = null
@@ -332,28 +334,33 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         }
     }
 
-    /** Pastilles d'alerte et de vitesse dans la zone laissée libre par Android Auto. */
+    /**
+     * Pastilles dans la zone laissée libre par Android Auto (à droite des cartes de guidage) :
+     * alerte en haut à droite, vitesse et limitation en bas à droite, ville en bas au centre.
+     * Avant, elles étaient collées au bord gauche de cette zone, donc au milieu de l'écran.
+     */
     private fun layoutOverlays() {
         val margin = dp(12)
+        val rightMargin = (width - visible.right).coerceAtLeast(0) + margin
         alertView?.layoutParams = (alertView?.layoutParams as? FrameLayout.LayoutParams)?.apply {
-            gravity = Gravity.TOP or Gravity.START
-            leftMargin = visible.left + margin
+            gravity = Gravity.TOP or Gravity.END
+            this.rightMargin = rightMargin
             topMargin = visible.top + margin
         }
         speedView?.layoutParams = (speedView?.layoutParams as? FrameLayout.LayoutParams)?.apply {
-            gravity = Gravity.TOP or Gravity.START
-            leftMargin = visible.left + margin
+            gravity = Gravity.TOP or Gravity.END
+            this.rightMargin = rightMargin
             topMargin = (visible.bottom - margin - dp(64)).coerceAtLeast(0)
         }
         limitView?.layoutParams = (limitView?.layoutParams as? FrameLayout.LayoutParams)?.apply {
-            gravity = Gravity.TOP or Gravity.START
-            leftMargin = visible.left + margin + dp(4)
+            gravity = Gravity.TOP or Gravity.END
+            this.rightMargin = rightMargin + dp(4)
             topMargin = (visible.bottom - margin - dp(64) - dp(64)).coerceAtLeast(0)
         }
-        // Ville : en bas au centre de la zone libre (le haut est pris par l'alerte)
+        // Ville : en bas au centre de la zone libre, entre les cartes et la vitesse
         cityView?.layoutParams = (cityView?.layoutParams as? FrameLayout.LayoutParams)?.apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            leftMargin = (visible.left - (width - visible.right)) / 2
+            leftMargin = (visible.left - (width - visible.right)) / 2 - dp(40)
             topMargin = (visible.bottom - margin - dp(34)).coerceAtLeast(0)
         }
         cityView?.requestLayout()
@@ -446,7 +453,16 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         if (!Nav.hasLocationPermission()) return
         val ctx = presentation?.context ?: return
         val icon = positionIconRes()
-        val opts = if (icon == null) LocationComponentOptions.builder(ctx).minZoomIconScale(1.0f).maxZoomIconScale(1.5f).build() else LocationComponentOptions.builder(ctx)
+        // MapLibre lit la densité des icônes sur le bitmap, qui prend celle du TÉLÉPHONE
+        // (souvent ×2,75 à ×3,5) alors que la carte de la voiture est en ×1 environ :
+        // sans correction, la voiture paraît minuscule. On compense, puis on l'agrandit
+        // un peu (CAR_ICON_BOOST) car l'écran de la voiture est vu de plus loin.
+        val probe = android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
+        val bitmapDpi = probe.density
+        probe.recycle()
+        val phoneDensity = if (bitmapDpi > 0) bitmapDpi / 160f else carContext.resources.displayMetrics.density
+        val k = (phoneDensity / density).coerceIn(0.5f, 5f) * CAR_ICON_BOOST
+        val opts = if (icon == null) LocationComponentOptions.builder(ctx).minZoomIconScale(1.0f * k).maxZoomIconScale(1.5f * k).build() else LocationComponentOptions.builder(ctx)
             .gpsDrawable(icon)
             .foregroundDrawable(icon)
             .foregroundDrawableStale(icon)
@@ -454,8 +470,8 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
             .backgroundDrawableStale(R.drawable.pos_none)
             .bearingDrawable(R.drawable.pos_none)
             .accuracyAlpha(0.1f)
-            .minZoomIconScale(0.9f)
-            .maxZoomIconScale(1.2f)
+            .minZoomIconScale(0.9f * k)
+            .maxZoomIconScale(1.2f * k)
             .build()
         val lc = m.locationComponent
         lc.activateLocationComponent(
@@ -478,9 +494,14 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         val nav = Nav.navigating
         // La voiture est placée dans le bas de la zone visible pour voir la route devant.
         val top = visible.top + (if (nav) (visible.height() * 0.45).toInt() else 0)
+        // Horizontalement, la voiture se place au tiers gauche de la zone libre (et non au
+        // milieu) : la zone libre est souvent étroite et à droite, la voiture finissait au bord.
+        val focusX = visible.left + visible.width() * 0.4
+        val left = visible.left.toDouble()
+        val right = (width - (2 * focusX - left)).coerceAtLeast(0.0)
         val padding = doubleArrayOf(
-            visible.left.toDouble(), top.toDouble(),
-            (width - visible.right).coerceAtLeast(0).toDouble(), (height - visible.bottom).coerceAtLeast(0).toDouble()
+            left, top.toDouble(),
+            right, (height - visible.bottom).coerceAtLeast(0).toDouble()
         )
         lc.cameraMode = if (nav) CameraMode.TRACKING_GPS else CameraMode.TRACKING
         val duration = if (animate) 600L else 0L
