@@ -2529,7 +2529,8 @@ class MainActivity : Activity(), Nav.Listener {
         Sheet(this).title("❓  Aide et nouveautés", "GPS Perso · version ${BuildConfig.VERSION_NAME}")
             .sectionTitle("Nouveautés")
             .text(
-                "🚗 Prêt pour Google Play : l'appli peut maintenant être installée depuis le Play Store (test interne), ce qui la fait apparaître dans Android Auto.\n" +
+                "🚘 Android Auto : voiture à la bonne taille (elle était 3 fois trop petite), vitesse, limitation et alertes rangées à droite au lieu du milieu de l'écran, et voiture moins collée au bord droit.\n" +
+                    "🚗 Prêt pour Google Play : l'appli peut maintenant être installée depuis le Play Store (test interne), ce qui la fait apparaître dans Android Auto.\n" +
                     "🧭 Intersections plus lisibles : un seul bandeau fin en haut, le radar en pastille à côté du compteur (touchez-la pour le grand bandeau), la manœuvre dessinée en blanc sur la carte et une vue de dessus dans les 150 derniers mètres. Taille réglable dans Affichage de la carte › Taille des bandeaux (Grand = comme avant).\n" +
                     "🏙️ Petit bandeau en haut de l'écran avec la ville où tu te trouves (téléphone et Android Auto).\n" +
                     "↔️ Radars et bouchons signalés seulement dans ton sens de circulation, et plus pour ceux de la voie d'en face.\n" +
