@@ -13,6 +13,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.car.app.CarContext
 import androidx.car.app.SurfaceCallback
@@ -61,10 +62,21 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         get() = loadedStyle?.takeIf { it.isFullyLoaded }
         set(value) { loadedStyle = value }
     private var locationReady = false
-    private var alertView: TextView? = null
     private var speedView: TextView? = null
     private var limitView: TextView? = null
     private var cityView: TextView? = null
+    /** Colonne en haut à droite : schéma du rond-point / de la sortie, puis fenêtre d'alerte. */
+    private var panels: LinearLayout? = null
+    private var junctionFrame: FrameLayout? = null
+    private var junctionView: JunctionView? = null
+    private var alertPanel: LinearLayout? = null
+    private var alertTitle: TextView? = null
+    private var alertDistance: TextView? = null
+    private var alertArt: RadarView? = null
+    private var alertBar: ShrinkBar? = null
+    private var alertSpeed: TextView? = null
+    /** Cadre rouge autour de l'écran en cas d'excès de vitesse devant un radar. */
+    private var speedFrame: View? = null
     private var width = 0
     private var height = 0
     private var visible = Rect()
@@ -103,14 +115,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         val mv = MapView(ctx, options)
         root.addView(mv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        alertView = TextView(ctx).apply {
-            textSize = 20f * ui
-            setTextColor(Color.WHITE)
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(ds(16), ds(10), ds(16), ds(10))
-            visibility = View.GONE
-        }
-        root.addView(alertView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        buildPanels(ctx, root)
         speedView = TextView(ctx).apply {
             textSize = 22f * ui
             gravity = Gravity.CENTER
@@ -266,11 +271,33 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
             autoTilt = tilt
             m.locationComponent.tiltWhileTracking(tilt, 1200)
         }
-        val target = Geo.autoZoom(if (loc.hasSpeed()) loc.speed else 0f, dist, Nav.settings.guidanceZoomBias)
+        val target = targetZoom(if (loc.hasSpeed()) loc.speed else 0f)
         if (Math.abs(target - autoZoom) < 0.3) return
         autoZoomAt = now
         autoZoom = target
         m.locationComponent.zoomWhileTracking(target, 1500)
+    }
+
+    /**
+     * Zoom de guidage sur l'écran de la voiture : plus éloigné que sur le téléphone (réglage « Distance
+     * de vue »), pour voir ce qui arrive ; il se resserre à l'approche d'un rond-point ou d'un virage.
+     */
+    private fun targetZoom(speedMs: Float): Double {
+        val p = Nav.lastProgress
+        val dist = p?.maneuverDistance ?: Double.MAX_VALUE
+        val bias = Nav.settings.carZoomBias
+        val carBias = when {
+            p?.maneuver?.kind == Maneuver.Kind.ROUNDABOUT && dist < 400 -> 0.2
+            dist < 300 -> bias * 0.4
+            else -> bias
+        }
+        return Geo.autoZoom(speedMs, dist, carBias)
+    }
+
+    /** Réglage changé depuis la voiture : on réapplique tout de suite le cadrage. */
+    fun refreshCamera() {
+        autoZoomAt = 0L
+        applyCamera(animate = true)
     }
 
     override fun onRouteReady(r: Route, isReroute: Boolean) {
@@ -285,32 +312,106 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
 
     override fun onNavigationStarted() {
         following = true
+        drawRoute()
         applyCamera(animate = true)
     }
 
     override fun onNavigationStopped() {
         ManeuverArrow.update(style, null, null)
+        updateJunction(null)
+        drawRoute()
         applyCamera(animate = true)
     }
 
     override fun onProgress(p: Nav.Progress) {
         ManeuverArrow.update(style, Nav.route, p)
+        updateJunction(p)
     }
+
+    override fun onRouteOptions(options: List<Route>) = drawRoute()
 
     override fun onAlertsChanged() = drawAlerts()
 
+    private var alertShownId: String? = null
+    private var alertStartDistance = 0.0
+
+    /**
+     * Fenêtre d'alerte comme sur le téléphone : radar fixe, radar feu rouge et zone de danger avec
+     * le dessin de la route, la limitation, une barre qui se vide et la vitesse (orange si elle est
+     * respectée, rouge avec un cadre autour de l'écran sinon) ; les autres alertes dans leur couleur.
+     */
     override fun onAlert(alert: Alert?, distance: Double?) {
-        val v = alertView ?: return
+        val panel = alertPanel ?: return
         if (alert == null || distance == null) {
-            v.visibility = View.GONE
+            alertShownId = null
+            panel.visibility = View.GONE
+            speedFrame?.visibility = View.GONE
             return
         }
-        v.text = "⚠  ${alert.title} · ${Geo.formatDistance(distance.coerceAtLeast(0.0))}"
-        v.background = GradientDrawable().apply {
-            cornerRadius = ds(14).toFloat()
-            setColor(Color.parseColor(alert.type.color))
+        if (alertShownId != alert.id) {
+            alertShownId = alert.id
+            alertStartDistance = maxOf(distance, 200.0)
         }
-        v.visibility = View.VISIBLE
+        val d = Geo.formatDistance(distance.coerceAtLeast(0.0))
+        val radar = alert.type == AlertType.RADAR_FIXE || alert.type == AlertType.RADAR_FEU || Nav.isDangerZone(alert)
+        val limit = if (radar) alert.detail?.let { Regex("\\d{2,3}").find(it)?.value?.toIntOrNull() } ?: Nav.speedLimit else null
+        val speed = Nav.lastLocation?.takeIf { it.hasSpeed() }?.let { (it.speed * 3.6f).toInt() }
+        val over = radar && limit != null && speed != null && speed > limit + 2
+        val color = when {
+            over -> Color.parseColor("#B91C1C")
+            radar -> Color.parseColor("#C2410C")
+            else -> Color.parseColor(alert.type.color)
+        }
+        panel.background = GradientDrawable().apply { cornerRadius = ds(14).toFloat(); setColor(color) }
+        if (radar) {
+            val what = when {
+                Nav.isDangerZone(alert) -> "⚠  Zone de danger"
+                alert.type == AlertType.RADAR_FEU -> "🚦  Radar feu rouge"
+                else -> "📷  Radar fixe"
+            }
+            alertTitle?.text = if (limit != null) "$what · $limit" else what
+            alertArt?.apply {
+                this.limit = limit
+                redLight = alert.type == AlertType.RADAR_FEU
+                danger = Nav.isDangerZone(alert)
+                // Schéma du rond-point déjà affiché : fenêtre radar compacte pour laisser voir la route
+                visibility = if (junctionFrame?.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            }
+            alertSpeed?.visibility = if (speed != null) View.VISIBLE else View.GONE
+            alertSpeed?.text = when {
+                speed == null -> ""
+                limit == null -> "$speed km/h"
+                over -> "$speed km/h · Ralentis : −${speed - limit}"
+                else -> "$speed km/h · ✓ Vitesse OK"
+            }
+        } else {
+            alertTitle?.text = "⚠  ${alert.title}"
+            alertArt?.visibility = View.GONE
+            alertSpeed?.visibility = View.GONE
+        }
+        alertDistance?.text = d
+        alertBar?.fraction = (distance / alertStartDistance).toFloat()
+        speedFrame?.visibility = if (over) View.VISIBLE else View.GONE
+        panel.visibility = View.VISIBLE
+    }
+
+    /** Schéma du rond-point (400 m avant) ou de la sortie / bifurcation (1,5 km avant), comme sur le téléphone. */
+    private fun updateJunction(p: Nav.Progress?) {
+        val frame = junctionFrame ?: return
+        val man = p?.maneuver
+        val range = when {
+            man == null || !Nav.navigating -> 0.0
+            man.kind == Maneuver.Kind.ROUNDABOUT -> 400.0
+            man.isJunction -> 1500.0
+            else -> 0.0
+        }
+        val show = man != null && (p?.maneuverDistance ?: Double.MAX_VALUE) <= range
+        if (show) junctionView?.maneuver = man
+        val v = if (show) View.VISIBLE else View.GONE
+        if (frame.visibility != v) {
+            frame.visibility = v
+            Nav.currentAlert?.let { onAlert(it.first, it.second) }
+        }
     }
 
     // ---------- Dessin ----------
@@ -344,16 +445,22 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
 
     /**
      * Pastilles dans la zone laissée libre par Android Auto (à droite des cartes de guidage) :
-     * alerte en haut à droite, vitesse et limitation en bas à droite, ville en bas au centre.
-     * Avant, elles étaient collées au bord gauche de cette zone, donc au milieu de l'écran.
+     * fenêtres d'alerte et schéma du rond-point en haut à droite, vitesse et limitation côte à côte
+     * en bas à droite, ville en bas à gauche de la zone libre. La voiture est sous la carte de direction.
      */
     private fun layoutOverlays() {
         val margin = dp(12)
         val rightMargin = (width - visible.right).coerceAtLeast(0) + margin
-        alertView?.layoutParams = (alertView?.layoutParams as? FrameLayout.LayoutParams)?.apply {
+        val freeWidth = (visible.width() - 2 * margin).coerceAtLeast(ds(160))
+        val panelWidth = minOf(freeWidth, ds(250))
+        panels?.layoutParams = (panels?.layoutParams as? FrameLayout.LayoutParams)?.apply {
+            width = panelWidth
             gravity = Gravity.TOP or Gravity.END
             this.rightMargin = rightMargin
             topMargin = visible.top + margin
+        }
+        junctionView?.layoutParams = (junctionView?.layoutParams as? FrameLayout.LayoutParams)?.apply {
+            height = minOf((panelWidth * 0.75).toInt(), (visible.height() * 0.45).toInt())
         }
         speedView?.layoutParams = (speedView?.layoutParams as? FrameLayout.LayoutParams)?.apply {
             gravity = Gravity.TOP or Gravity.END
@@ -362,22 +469,90 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         }
         limitView?.layoutParams = (limitView?.layoutParams as? FrameLayout.LayoutParams)?.apply {
             gravity = Gravity.TOP or Gravity.END
-            this.rightMargin = rightMargin + ds(4)
-            topMargin = (visible.bottom - margin - ds(64) - ds(64)).coerceAtLeast(0)
+            this.rightMargin = rightMargin + ds(64) + dp(8)
+            topMargin = (visible.bottom - margin - ds(60)).coerceAtLeast(0)
         }
-        // Ville : en bas au centre de la zone libre, entre les cartes et la vitesse
         cityView?.layoutParams = (cityView?.layoutParams as? FrameLayout.LayoutParams)?.apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            leftMargin = (visible.left - (width - visible.right)) / 2 - ds(40)
+            gravity = Gravity.TOP or Gravity.START
+            leftMargin = visible.left + margin
             topMargin = (visible.bottom - margin - ds(34)).coerceAtLeast(0)
         }
+        cityView?.maxWidth = (visible.width() - 2 * margin - ds(64) * 2 - dp(16)).coerceAtLeast(ds(80))
         cityView?.requestLayout()
         limitView?.requestLayout()
-        alertView?.requestLayout()
+        panels?.requestLayout()
         speedView?.requestLayout()
     }
 
+    /** Fenêtre d'alerte (radar, zone de danger, accident...) et schéma du rond-point, comme sur le téléphone. */
+    private fun buildPanels(ctx: android.content.Context, root: FrameLayout) {
+        val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        val jf = FrameLayout(ctx).apply {
+            background = GradientDrawable().apply { cornerRadius = ds(14).toFloat(); setColor(Color.parseColor("#1F2D27")) }
+            clipToOutline = true
+            visibility = View.GONE
+        }
+        val jv = JunctionView(ctx)
+        jf.addView(jv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ds(170)))
+        col.addView(jf, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+
+        val panel = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(ds(14), ds(10), ds(14), ds(12))
+            clipToOutline = true
+            visibility = View.GONE
+        }
+        val title = TextView(ctx).apply {
+            textSize = 17f * ui
+            maxLines = 2
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        val dist = TextView(ctx).apply {
+            textSize = 30f * ui
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        val art = RadarView(ctx)
+        val bar = ShrinkBar(ctx)
+        val speed = TextView(ctx).apply {
+            textSize = 17f * ui
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        panel.addView(title)
+        panel.addView(dist)
+        panel.addView(art, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ds(90)).apply { topMargin = dp(6); bottomMargin = dp(6) })
+        panel.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ds(6)).apply { topMargin = dp(4); bottomMargin = dp(6) })
+        panel.addView(speed)
+        col.addView(panel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(col, FrameLayout.LayoutParams(ds(250), ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        val frame = View(ctx).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.TRANSPARENT)
+                setStroke(ds(8), Color.parseColor("#D93025"))
+            }
+            visibility = View.GONE
+        }
+        root.addView(frame, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        panels = col; junctionFrame = jf; junctionView = jv; alertPanel = panel
+        alertTitle = title; alertDistance = dist; alertArt = art; alertBar = bar; alertSpeed = speed
+        speedFrame = frame
+    }
+
     private fun setupLayers(s: Style) {
+        // Autres trajets proposés, en gris sous le trajet choisi
+        s.addSource(GeoJsonSource("alt-src"))
+        s.addLayer(
+            LineLayer("alt-line", "alt-src").withProperties(
+                PropertyFactory.lineColor(Color.parseColor("#8E9AAF")),
+                PropertyFactory.lineWidth(8f * ui),
+                PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+            )
+        )
         s.addSource(GeoJsonSource("route-src"))
         s.addLayer(
             LineLayer("route-casing", "route-src").withProperties(
@@ -426,6 +601,10 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         if (r == null || r.points.size < 2 || !Nav.navigating) ManeuverArrow.update(s, null, null)
         if (r == null || r.points.size < 2) routeSrc?.setGeoJson(empty)
         else routeSrc?.setGeoJson(Feature.fromGeometry(LineString.fromLngLats(r.points.map { Point.fromLngLat(it[1], it[0]) })))
+        val alts = if (Nav.navigating || r == null) emptyList() else Nav.routeOptions.filter { it !== r && it.points.size >= 2 }
+        s.getSourceAs<GeoJsonSource>("alt-src")?.setGeoJson(FeatureCollection.fromFeatures(alts.map { a ->
+            Feature.fromGeometry(LineString.fromLngLats(a.points.map { Point.fromLngLat(it[1], it[0]) }))
+        }))
         val d = Nav.destination
         val destSrc = s.getSourceAs<GeoJsonSource>("dest-src")
         if (d == null) destSrc?.setGeoJson(empty) else destSrc?.setGeoJson(Feature.fromGeometry(Point.fromLngLat(d.lon, d.lat)))
@@ -500,22 +679,33 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         if (!following || !locationReady || Nav.lastLocation == null) return
         val lc = m.locationComponent
         val nav = Nav.navigating
-        // La voiture est placée dans le bas de la zone visible pour voir la route devant.
-        val top = visible.top + (if (nav) (visible.height() * 0.45).toInt() else 0)
-        // Horizontalement, la voiture se place au tiers gauche de la zone libre (et non au
-        // milieu) : la zone libre est souvent étroite et à droite, la voiture finissait au bord.
-        val focusX = visible.left + visible.width() * 0.4
-        val left = visible.left.toDouble()
-        val right = (width - (2 * focusX - left)).coerceAtLeast(0.0)
+        // En guidage, la voiture est placée sous la carte de direction (et non au bord de la
+        // zone libre, où elle finissait coupée), en bas de l'écran pour voir la route devant.
+        val fx: Double
+        val fy: Double
+        if (nav) {
+            val cardsLeft = visible.left > width * 0.15
+            val cardsRight = width - visible.right > width * 0.15
+            fx = when {
+                cardsLeft -> (visible.left / 2.0).coerceIn(width * 0.2, width * 0.5)
+                cardsRight -> ((visible.right + width) / 2.0).coerceIn(width * 0.5, width * 0.8)
+                else -> width / 2.0
+            }
+            fy = height * 0.78
+        } else {
+            fx = visible.exactCenterX().toDouble()
+            fy = visible.exactCenterY().toDouble()
+        }
+        // Marges telles que le centre de la vue tombe exactement sur (fx, fy)
         val padding = doubleArrayOf(
-            left, top.toDouble(),
-            right, (height - visible.bottom).coerceAtLeast(0).toDouble()
+            (2 * fx - width).coerceAtLeast(0.0), (2 * fy - height).coerceAtLeast(0.0),
+            (width - 2 * fx).coerceAtLeast(0.0), (height - 2 * fy).coerceAtLeast(0.0)
         )
         lc.cameraMode = if (nav) CameraMode.TRACKING_GPS else CameraMode.TRACKING
         val duration = if (animate) 600L else 0L
         lc.paddingWhileTracking(padding, duration)
         val speed = Nav.lastLocation?.takeIf { it.hasSpeed() }?.speed ?: 0f
-        autoZoom = Geo.autoZoom(speed, Nav.lastProgress?.maneuverDistance ?: Double.MAX_VALUE, Nav.settings.guidanceZoomBias)
+        autoZoom = targetZoom(speed)
         lc.zoomWhileTracking(if (nav) autoZoom else 15.0, duration)
         autoTilt = if (nav) 45.0 else 0.0
         lc.tiltWhileTracking(autoTilt, duration)

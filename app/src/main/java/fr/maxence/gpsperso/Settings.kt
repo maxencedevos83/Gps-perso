@@ -52,6 +52,22 @@ class Settings(context: Context) {
             else -> 1.3f
         }
 
+    /**
+     * Distance de vue sur Android Auto pendant le guidage : "proche", "normal", "loin" (par défaut :
+     * on voit ce qui arrive sur la route) ou "tres_loin". Le zoom se resserre quand même aux ronds-points.
+     */
+    var carZoom: String
+        get() = prefs.getString("car_zoom", "loin") ?: "loin"
+        set(v) = prefs.edit().putString("car_zoom", v).apply()
+
+    val carZoomBias: Double
+        get() = when (carZoom) {
+            "proche" -> 0.0
+            "normal" -> -0.7
+            "tres_loin" -> -2.1
+            else -> -1.4
+        }
+
     /** Zones de danger : "toutes", "exces" (seulement si je dépasse la limite) ou "jamais". */
     var dangerMode: String
         get() = prefs.getString("danger_mode", "exces") ?: "exces"
