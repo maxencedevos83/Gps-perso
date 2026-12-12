@@ -13,10 +13,14 @@ import androidx.car.app.CarToast
 import androidx.car.app.Screen
 import androidx.car.app.Session
 import androidx.car.app.AppManager
+import androidx.car.app.constraints.ConstraintManager
+import androidx.car.app.versioning.CarAppApiLevels
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
 import androidx.car.app.model.CarColor
 import androidx.car.app.model.CarIcon
+import androidx.car.app.model.CarText
+import androidx.car.app.model.Toggle
 import androidx.car.app.model.DateTimeWithZone
 import androidx.car.app.model.Distance
 import androidx.car.app.model.ItemList
@@ -30,6 +34,7 @@ import androidx.car.app.navigation.NavigationManagerCallback
 import androidx.car.app.navigation.model.Maneuver as CarManeuver
 import androidx.car.app.navigation.model.MessageInfo
 import androidx.car.app.navigation.model.NavigationTemplate
+import androidx.car.app.navigation.model.RoutePreviewNavigationTemplate
 import androidx.car.app.navigation.model.RoutingInfo
 import androidx.car.app.navigation.model.Step
 import androidx.car.app.navigation.model.TravelEstimate
@@ -64,9 +69,10 @@ class GpsCarSession : Session() {
                 // Voiture coupée ou téléphone débranché : on retient la place de stationnement
                 Nav.lastLocation?.let { Nav.saveParking(it.latitude, it.longitude) }
                 Nav.detach(this@GpsCarSession)
+                if (CarUi.carMap === m) CarUi.carMap = null
             }
         })
-        return NavScreen(carContext, m)
+        return NavScreen(carContext, m).also { CarUi.carMap = m }
     }
 }
 
@@ -82,6 +88,15 @@ class PermissionScreen(carContext: CarContext) : Screen(carContext) {
 /** Petits outils communs aux écrans voiture. */
 object CarUi {
     private val main = Handler(Looper.getMainLooper())
+    /** Carte de la voiture (pour réappliquer le cadrage après un réglage). */
+    var carMap: CarMap? = null
+
+    /** Nombre de lignes qu'Android Auto accepte dans une liste (souvent 6 en roulant). */
+    fun listLimit(ctx: CarContext): Int = try {
+        if (ctx.carAppApiLevel >= CarAppApiLevels.LEVEL_2)
+            ctx.getCarService(ConstraintManager::class.java).getContentLimit(ConstraintManager.CONTENT_LIMIT_TYPE_LIST)
+        else 6
+    } catch (e: Exception) { 6 }
 
     fun post(action: () -> Unit) = main.post(action)
 
@@ -146,8 +161,7 @@ object CarUi {
     }
 
     fun step(m: Maneuver): Step {
-        val b = Step.Builder(m.instruction)
-            .setManeuver(CarManeuver.Builder(maneuverType(m.type)).setIcon(textIcon(m.arrow)).build())
+        val b = Step.Builder(m.instruction).setManeuver(carManeuver(m))
         m.sign?.takeIf { it.isNotBlank() }?.let { b.setRoad(it) }
         val lanes = m.lanes
         if (!lanes.isNullOrEmpty()) {
@@ -162,6 +176,27 @@ object CarUi {
             b.setLanesImage(lanesIcon(m, lanes))
         }
         return b.build()
+    }
+
+    /** Rond-point : numéro de la sortie et son angle réel, pour que la carte d'Android Auto l'affiche. */
+    private fun carManeuver(m: Maneuver): CarManeuver {
+        val exit = m.roundaboutExit
+        if (m.kind == Maneuver.Kind.ROUNDABOUT && exit > 0) {
+            try {
+                val real = m.exitAngle
+                val b = if (real != null) {
+                    // exitAngle : 0 = tout droit, 90 = à droite ; Android Auto : angle parcouru depuis l'entrée (sens inverse des aiguilles)
+                    var a = Math.round(180.0 - real).toInt() % 360
+                    if (a <= 0) a += 360
+                    CarManeuver.Builder(CarManeuver.TYPE_ROUNDABOUT_ENTER_AND_EXIT_CCW_WITH_ANGLE)
+                        .setRoundaboutExitNumber(exit).setRoundaboutExitAngle(a.coerceIn(1, 360))
+                } else CarManeuver.Builder(CarManeuver.TYPE_ROUNDABOUT_ENTER_AND_EXIT_CCW).setRoundaboutExitNumber(exit)
+                return b.setIcon(textIcon(m.arrow)).build()
+            } catch (e: Exception) {
+                // valeurs refusées par la bibliothèque : flèche simple
+            }
+        }
+        return CarManeuver.Builder(maneuverType(m.type)).setIcon(textIcon(m.arrow)).build()
     }
 
     private fun laneShape(i: String) = when (i) {
@@ -194,11 +229,12 @@ object CarUi {
         return CarIcon.Builder(IconCompat.createWithBitmap(bmp)).build()
     }
 
-    /** Lance un trajet depuis la voiture : le guidage démarre dès que l'itinéraire est calculé. */
+    /** Lance un trajet depuis la voiture : choix entre les trajets proposés, puis « Démarrer ». */
     fun go(screen: Screen, place: Place) {
-        if (Nav.setDestination(place, autoStart = true)) {
-            CarToast.makeText(screen.carContext, "Calcul de l'itinéraire vers ${place.name}…", CarToast.LENGTH_SHORT).show()
-            screen.screenManager.popToRoot()
+        if (Nav.setDestination(place)) {
+            val sm = screen.screenManager
+            sm.popToRoot()
+            sm.push(RoutePreviewScreen(screen.carContext))
         } else {
             CarToast.makeText(screen.carContext, "Position GPS pas encore disponible", CarToast.LENGTH_LONG).show()
         }
@@ -253,7 +289,35 @@ class NavScreen(carContext: CarContext, private val carMap: CarMap) : Screen(car
         invalidate()
     }
 
-    private fun soundLabel() = if (Nav.settings.voiceMode == "mute") "🔇 Son" else "🔊 Son"
+    private var dangerAlertedId: String? = null
+
+    /**
+     * Zone de danger : petite fenêtre d'Android Auto avec « Ne plus annoncer » (leurre), comme le
+     * bouton du téléphone. La fenêtre d'alerte elle-même est dessinée sur la carte (CarMap).
+     */
+    override fun onAlert(alert: Alert?, distance: Double?) {
+        if (alert == null || !Nav.isDangerZone(alert) || alert.id == dangerAlertedId) return
+        dangerAlertedId = alert.id
+        if (carContext.carAppApiLevel < CarAppApiLevels.LEVEL_5) return
+        val id = alert.id
+        safe {
+            val app = carContext.getCarService(AppManager::class.java)
+            val popup = androidx.car.app.model.Alert.Builder(DANGER_ALERT, CarText.create("⚠ Zone de danger"), 10_000)
+                .setSubtitle(CarText.create("Leurre ? Vous pouvez ne plus l'annoncer"))
+                .addAction(Action.Builder().setTitle("Ne plus annoncer").setOnClickListener {
+                    Nav.ignoreAlert(id)
+                    safe { app.dismissAlert(DANGER_ALERT) }
+                    CarToast.makeText(carContext, "Cette zone ne sera plus annoncée", CarToast.LENGTH_SHORT).show()
+                }.build())
+                .addAction(Action.Builder().setTitle("OK").setOnClickListener { safe { app.dismissAlert(DANGER_ALERT) } }.build())
+                .build()
+            app.showAlert(popup)
+        }
+    }
+
+    private companion object {
+        const val DANGER_ALERT = 1
+    }
 
     override fun onGetTemplate(): Template {
         val b = NavigationTemplate.Builder()
@@ -264,7 +328,7 @@ class NavScreen(carContext: CarContext, private val carMap: CarMap) : Screen(car
             strip.addAction(CarUi.action("Arrêter") { Nav.stopNavigation() })
             strip.addAction(CarUi.action("Signaler") { screenManager.push(ReportScreen(carContext)) })
             strip.addAction(CarUi.action("Étape") { screenManager.push(StationsScreen(carContext)) })
-            strip.addAction(CarUi.action(soundLabel()) { screenManager.push(SoundScreen(carContext)) })
+            strip.addAction(CarUi.action("Réglages") { screenManager.push(SettingsScreen(carContext)) })
             val p = Nav.lastProgress
             val man = p?.maneuver
             if (p == null || man == null) {
@@ -303,13 +367,25 @@ class NavScreen(carContext: CarContext, private val carMap: CarMap) : Screen(car
                 strip.addAction(CarUi.action("Signaler") { screenManager.push(ReportScreen(carContext)) })
             }
         }
-        if (!(Nav.navigating && route != null)) strip.addAction(CarUi.action(soundLabel()) { screenManager.push(SoundScreen(carContext)) })
+        if (!(Nav.navigating && route != null)) strip.addAction(CarUi.action("Réglages") { screenManager.push(SettingsScreen(carContext)) })
         b.setActionStrip(strip.build())
         val mapStrip = ActionStrip.Builder()
             .addAction(Action.PAN)
             .addAction(CarUi.iconAction("+") { carMap.zoom(1.0) })
             .addAction(CarUi.iconAction("−") { carMap.zoom(-1.0) })
+        // Sourdine en un geste (les autres choix sont dans Réglages › Annonces vocales)
         if (!carMap.following) mapStrip.addAction(CarUi.iconAction("◎") { carMap.recenter() })
+        else mapStrip.addAction(CarUi.iconAction(if (Nav.settings.voiceMode == "mute") "🔇" else "🔊") {
+            if (Nav.settings.voiceMode == "mute") {
+                Nav.settings.voiceMode = "all"
+                CarToast.makeText(carContext, "Annonces vocales activées", CarToast.LENGTH_SHORT).show()
+            } else {
+                Nav.settings.voiceMode = "mute"
+                Voice.stop()
+                CarToast.makeText(carContext, "Muet", CarToast.LENGTH_SHORT).show()
+            }
+            invalidate()
+        })
         b.setMapActionStrip(mapStrip.build())
         return b.build()
     }
@@ -521,5 +597,249 @@ class SoundScreen(carContext: CarContext) : Screen(carContext) {
         }
         @Suppress("DEPRECATION")
         return ListTemplate.Builder().setTitle("Annonces vocales").setHeaderAction(Action.BACK).setSingleList(list.build()).build()
+    }
+}
+
+/**
+ * Choix du trajet avant le départ, comme sur le téléphone : les trajets proposés (durée, distance,
+ * péages, bouchons) sont listés, la carte montre le trajet choisi en bleu et les autres en gris.
+ * Le guidage démarre avec « Démarrer », ou tout seul si la voiture se met à rouler.
+ */
+class RoutePreviewScreen(carContext: CarContext) : Screen(carContext), Nav.Listener {
+
+    init {
+        Nav.addListener(this)
+        lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onDestroy(owner: LifecycleOwner) = Nav.removeListener(this@RoutePreviewScreen)
+        })
+    }
+
+    private fun close() {
+        if (screenManager.top === this) screenManager.pop()
+    }
+
+    override fun onRouteReady(r: Route, isReroute: Boolean) = invalidate()
+    override fun onRouteOptions(options: List<Route>) = invalidate()
+    override fun onEtaChanged() = invalidate()
+    override fun onRouteError(message: String, isReroute: Boolean) { if (!isReroute) close() }
+    override fun onRouteCleared() = close()
+    override fun onNavigationStarted() = close()
+
+    override fun onLocation(loc: android.location.Location, first: Boolean) {
+        // On est parti sans toucher « Démarrer » : on lance le guidage sur le trajet choisi.
+        if (Nav.route != null && !Nav.navigating && loc.hasSpeed() && loc.speed > 5f) Nav.startNavigation()
+    }
+
+    override fun onGetTemplate(): Template {
+        @Suppress("DEPRECATION")
+        val b = RoutePreviewNavigationTemplate.Builder()
+            .setTitle(Nav.destination?.name?.take(40) ?: "Itinéraire")
+            .setHeaderAction(Action.BACK)
+        val route = Nav.route ?: return b.setLoading(true).build()
+        val options = Nav.routeOptions.ifEmpty { listOf(route) }.take(CarUi.listLimit(carContext).coerceAtLeast(1))
+        val times = options.map { it.trafficTime ?: it.totalTime }
+        val fastest = times.minOrNull() ?: 0.0
+        val list = ItemList.Builder()
+        options.forEachIndexed { i, r ->
+            val time = times[i]
+            val extra = if (time - fastest >= 60) "  (+${Geo.formatDuration(time - fastest)})" else if (options.size > 1) "  ⚡ le plus rapide" else ""
+            val tolls = when {
+                r.tollCost != null && r.tollCost!! > 0.05 -> String.format(java.util.Locale.FRANCE, "péages %.2f €", r.tollCost)
+                r.tollCost != null || !r.hasToll -> "sans péage"
+                else -> "péages"
+            }
+            val delay = r.trafficDelay
+            val traffic = when {
+                delay == null -> null
+                delay >= 60 -> "bouchons +${Geo.formatDuration(delay)}"
+                else -> "trafic fluide"
+            }
+            val row = Row.Builder()
+                .setTitle("${Geo.formatDuration(time)} · ${Geo.formatDistance(r.totalDistance)}$extra")
+                .addText(listOfNotNull(r.label?.let { "par $it" }, tolls, traffic).joinToString(" · "))
+            list.addItem(row.build())
+        }
+        list.setSelectedIndex(options.indexOfFirst { it === route }.coerceAtLeast(0))
+        list.setOnSelectedListener { i -> options.getOrNull(i)?.let { Nav.chooseRoute(it) } }
+        return b.setItemList(list.build())
+            .setNavigateAction(Action.Builder().setTitle("Démarrer").setOnClickListener { Nav.startNavigation() }.build())
+            .build()
+    }
+}
+
+/** Réglages accessibles depuis la voiture. */
+class SettingsScreen(carContext: CarContext) : Screen(carContext) {
+    override fun onGetTemplate(): Template {
+        val s = Nav.settings
+        val list = ItemList.Builder()
+        list.addItem(row("🔊  Annonces vocales", Voice.modes.firstOrNull { it.first == s.voiceMode }?.second) {
+            screenManager.push(SoundScreen(carContext))
+        })
+        list.addItem(row("🗣️  Voix", VoiceScreen.currentLabel()) { screenManager.push(VoiceScreen(carContext)) })
+        list.addItem(row("🔭  Distance de vue", CarChoices.zoom.firstOrNull { it.first == s.carZoom }?.second) {
+            screenManager.push(ChoiceScreen(carContext, "Distance de vue", CarChoices.zoom, { s.carZoom }) {
+                s.carZoom = it
+                CarUi.carMap?.refreshCamera()
+            })
+        })
+        val avoid = listOfNotNull(if (s.avoidTolls) "sans péage" else null, if (s.avoidHighways) "sans autoroute" else null)
+        list.addItem(row("🛣️  Options d'itinéraire", avoid.joinToString(" · ").ifBlank { "Péages et autoroutes autorisés" }) {
+            screenManager.push(RouteOptionsScreen(carContext))
+        })
+        list.addItem(row("⚠️  Zones de danger", CarChoices.danger.firstOrNull { it.first == s.dangerMode }?.second) {
+            screenManager.push(ChoiceScreen(carContext, "Zones de danger", CarChoices.danger, { s.dangerMode }) {
+                s.dangerMode = it
+                Nav.alertsChanged()
+            })
+        })
+        list.addItem(row("🔠  Taille d'affichage", CarChoices.size.firstOrNull { it.first == s.carSize }?.second) {
+            screenManager.push(ChoiceScreen(carContext, "Taille d'affichage", CarChoices.size, { s.carSize }) {
+                s.carSize = it
+                CarToast.makeText(carContext, "Pris en compte à la prochaine connexion", CarToast.LENGTH_LONG).show()
+            })
+        })
+        @Suppress("DEPRECATION")
+        return ListTemplate.Builder().setTitle("Réglages").setHeaderAction(Action.BACK).setSingleList(list.build()).build()
+    }
+
+    private fun row(title: String, text: String?, onClick: () -> Unit): Row {
+        val r = Row.Builder().setTitle(title).setBrowsable(true).setOnClickListener { onClick() }
+        if (!text.isNullOrBlank()) r.addText(text)
+        return r.build()
+    }
+}
+
+object CarChoices {
+    val zoom = listOf(
+        "proche" to "Proche (comme le téléphone)",
+        "normal" to "Normale",
+        "loin" to "Loin (conseillé)",
+        "tres_loin" to "Très loin",
+    )
+    val danger = listOf(
+        "exces" to "Seulement si je dépasse la limite",
+        "toutes" to "Toutes les annoncer",
+        "jamais" to "Ne jamais les annoncer",
+    )
+    val size = listOf(
+        "normal" to "Normale",
+        "grand" to "Grande (conseillé)",
+        "tres_grand" to "Très grande",
+    )
+}
+
+/** Liste de choix : toucher une ligne l'enregistre et revient au menu. */
+class ChoiceScreen(
+    carContext: CarContext,
+    private val title: String,
+    private val options: List<Pair<String, String>>,
+    private val current: () -> String,
+    private val onPick: (String) -> Unit,
+) : Screen(carContext) {
+    override fun onGetTemplate(): Template {
+        val list = ItemList.Builder()
+        options.forEach { (key, label) ->
+            val r = Row.Builder().setTitle(label).setOnClickListener {
+                onPick(key)
+                screenManager.pop()
+            }
+            if (key == current()) r.addText("✓ Choix actuel")
+            list.addItem(r.build())
+        }
+        @Suppress("DEPRECATION")
+        return ListTemplate.Builder().setTitle(title).setHeaderAction(Action.BACK).setSingleList(list.build()).build()
+    }
+}
+
+/** Éviter péages et autoroutes ; le trajet en cours est recalculé. */
+class RouteOptionsScreen(carContext: CarContext) : Screen(carContext) {
+    override fun onGetTemplate(): Template {
+        val s = Nav.settings
+        val list = ItemList.Builder()
+        list.addItem(Row.Builder().setTitle("Éviter les péages").setToggle(Toggle.Builder { checked ->
+            s.avoidTolls = checked
+            Nav.recomputeRoute()
+            invalidate()
+        }.setChecked(s.avoidTolls).build()).build())
+        list.addItem(Row.Builder().setTitle("Éviter les autoroutes").setToggle(Toggle.Builder { checked ->
+            s.avoidHighways = checked
+            Nav.recomputeRoute()
+            invalidate()
+        }.setChecked(s.avoidHighways).build()).build())
+        @Suppress("DEPRECATION")
+        return ListTemplate.Builder().setTitle("Options d'itinéraire").setHeaderAction(Action.BACK).setSingleList(list.build()).build()
+    }
+}
+
+/**
+ * Choix de la voix depuis la voiture : voix du téléphone, voix ElevenLabs du compte (clé saisie
+ * sur le téléphone ou fournie à la compilation) ou voix Google Cloud. Un essai est joué au choix.
+ */
+class VoiceScreen(carContext: CarContext) : Screen(carContext) {
+    companion object {
+        fun currentLabel(): String {
+            val s = Nav.settings
+            return when {
+                s.voiceSource == "eleven" && s.hasEleven && s.elevenVoice.isNotBlank() -> "ElevenLabs · ${s.elevenVoiceName}"
+                s.voiceSource == "google" && s.hasGoogle -> "Google Cloud · ${s.googleVoice.removePrefix("fr-FR-")}"
+                else -> "Voix du téléphone"
+            }
+        }
+    }
+
+    private var eleven: List<Voice.ElevenVoice>? = null
+    private var elevenError: String? = null
+
+    init {
+        val s = Nav.settings
+        if (s.hasEleven) Nav.io.execute {
+            val found = try { Voice.elevenAccountVoices(s.elevenKey) } catch (e: Exception) { elevenError = Voice.elevenErrorLabel(e); emptyList() }
+            CarUi.post { eleven = found; invalidate() }
+        }
+    }
+
+    override fun onGetTemplate(): Template {
+        val s = Nav.settings
+        @Suppress("DEPRECATION")
+        val b = ListTemplate.Builder().setTitle("Voix").setHeaderAction(Action.BACK)
+        if (s.hasEleven && eleven == null) return b.setLoading(true).build()
+        val limit = CarUi.listLimit(carContext).coerceAtLeast(3)
+        val rows = ArrayList<Row>()
+        rows += pick("Voix du téléphone", if (s.voiceSource == "device" || currentLabel() == "Voix du téléphone") "✓ Choix actuel" else null) {
+            s.voiceSource = "device"
+        }
+        if (!s.hasEleven) {
+            rows += Row.Builder().setTitle("ElevenLabs : clé manquante")
+                .addText("Saisissez votre clé sur le téléphone : Réglages › Services connectés").build()
+        } else {
+            elevenError?.let { rows += Row.Builder().setTitle("ElevenLabs indisponible").addText(it.take(80)).build() }
+            eleven.orEmpty().forEach { v ->
+                val selected = s.voiceSource == "eleven" && s.elevenVoice == v.id
+                rows += pick("ElevenLabs · ${v.name}", if (selected) "✓ Choix actuel" else v.details.ifBlank { null }) {
+                    s.elevenVoice = v.id
+                    s.elevenVoiceName = v.name
+                    s.voiceSource = "eleven"
+                }
+            }
+        }
+        if (s.hasGoogle) {
+            rows.add(1, pick("Google Cloud · ${s.googleVoice.removePrefix("fr-FR-")}", if (s.voiceSource == "google") "✓ Choix actuel" else null) {
+                s.voiceSource = "google"
+            })
+        }
+        val list = ItemList.Builder()
+        rows.take(limit).forEach { list.addItem(it) }
+        return b.setSingleList(list.build()).build()
+    }
+
+    private fun pick(title: String, text: String?, apply: () -> Unit): Row {
+        val r = Row.Builder().setTitle(title).setOnClickListener {
+            apply()
+            Voice.stop()
+            Voice.preview("Voix choisie. Dans 300 mètres, au rond-point, prenez la deuxième sortie.")
+            invalidate()
+        }
+        if (!text.isNullOrBlank()) r.addText(text)
+        return r.build()
     }
 }
