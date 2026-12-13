@@ -115,7 +115,7 @@ object FullMap {
                 } catch (e: IOException) {
                     if (pack === MAP) throw e else null // graphe pas encore publié : la carte seule
                 } ?: continue
-                if (pack.isInstalled(ctx) && pack.date(ctx) == m.optString("date")) continue
+                if (pack.isInstalled(ctx) && pack.version(ctx) == versionOf(m)) continue
                 packs += pack to m
             }
             if (packs.isEmpty()) {
@@ -124,7 +124,7 @@ object FullMap {
             }
             totalBytes = packs.sumOf { (_, m) -> m.getLong("total") + (m.optJSONObject("extras")?.getLong("size") ?: 0L) }
             doneBytes = 0
-            val need = totalBytes - packs.sumOf { (p, m) -> p.partialBytes(ctx, m.optString("date")) } + 300_000_000L
+            val need = totalBytes - packs.sumOf { (p, m) -> p.partialBytes(ctx, versionOf(m)) } + 300_000_000L
             if (d.usableSpace < need) {
                 return "Pas assez de place : il faut ${formatSize(need)} libres (${formatSize(d.usableSpace)} disponibles)"
             }
@@ -152,6 +152,7 @@ object FullMap {
         fun pending(ctx: Context) = File(FullMap.dir(ctx), "$fileName.en-cours")
         fun isInstalled(ctx: Context) = ok(ctx).exists() && file(ctx).exists()
         fun date(ctx: Context): String? = try { JSONObject(ok(ctx).readText()).optString("date").ifBlank { null } } catch (e: Exception) { null }
+        fun version(ctx: Context): String? = try { JSONObject(ok(ctx).readText()).optString("version").ifBlank { null } } catch (e: Exception) { null }
         fun bytes(ctx: Context): Long = if (isInstalled(ctx)) file(ctx).length() else 0L
         fun partialBytes(ctx: Context, date: String? = null): Long {
             val f = partial(ctx)
@@ -161,15 +162,23 @@ object FullMap {
         }
     }
 
+    /**
+     * Identifiant d'une fabrication : date + nom du premier morceau (qui contient le numéro de la
+     * fabrication). Deux fabrications du même jour ne sont donc jamais recollées ensemble.
+     */
+    private fun versionOf(m: JSONObject): String =
+        m.optString("date") + "|" + (m.optJSONArray("parts")?.optJSONObject(0)?.optString("name") ?: "")
+
     val MAP = Pack("Carte", "carte-fr-es", "carte.json", "fr-es.pmtiles")
     val ROUTING = Pack("Itinéraires", "routage-fr-es", "routage.json", "valhalla.tar")
 
     private fun downloadPack(ctx: Context, pack: Pack, m: JSONObject, progress: (Long) -> Unit) {
         val date = m.optString("date")
+        val version = versionOf(m)
         val parts = m.getJSONArray("parts")
         // Morceau commencé d'une autre version : on repart de zéro.
-        if ((try { pack.pending(ctx).readText() } catch (e: Exception) { "" }) != date) pack.partial(ctx).delete()
-        pack.pending(ctx).writeText(date)
+        if ((try { pack.pending(ctx).readText() } catch (e: Exception) { "" }) != version) pack.partial(ctx).delete()
+        pack.pending(ctx).writeText(version)
 
         var extrasSize = 0L
         m.optJSONObject("extras")?.let { extras ->
@@ -198,7 +207,7 @@ object FullMap {
         if (out.length() != m.getLong("total")) throw IOException("${pack.label} : taille finale inattendue")
         pack.file(ctx).delete()
         if (!out.renameTo(pack.file(ctx))) throw IOException("${pack.label} : impossible de finaliser le fichier")
-        pack.ok(ctx).writeText(JSONObject().put("date", date).put("size", pack.file(ctx).length()).toString())
+        pack.ok(ctx).writeText(JSONObject().put("date", date).put("version", version).put("size", pack.file(ctx).length()).toString())
         pack.pending(ctx).delete()
     }
 
