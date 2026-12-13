@@ -154,6 +154,7 @@ object Nav : LocationListener {
         recentStore = RecentStore(app)
         poiStore = PoiStore(app)
         Voice.init(app, settings)
+        Radio.init(app)
         main.postDelayed(ticker, 60_000)
     }
 
@@ -176,7 +177,10 @@ object Nav : LocationListener {
     /** Plus personne n'affiche la carte : on coupe le GPS, sauf pendant un guidage. */
     fun detach(owner: Any) {
         owners.remove(owner)
-        if (owners.isEmpty() && !navigating) stopLocation()
+        if (owners.isEmpty() && !navigating) {
+            stopLocation()
+            Radio.stopIfAuto()
+        }
     }
 
     private var fusedClient: com.google.android.gms.location.FusedLocationProviderClient? = null
@@ -257,6 +261,7 @@ object Nav : LocationListener {
             maybeUpdateAltitude(location)
             maybeUpdateCity(location)
             if (navigating) updateNavigation(location) else checkFreeDriveAlerts(location)
+            Highway.update(location)
             maybeLoadOsmAround(location)
             if (first) periodicRefresh()
         } catch (e: Exception) { Bg.record("Erreur évitée (guidage)", e) }
@@ -1002,6 +1007,16 @@ object Nav : LocationListener {
     // ---------- Voix ----------
 
     fun say(text: String, kind: Voice.Kind = Voice.Kind.GUIDANCE) = Voice.say(text, kind)
+
+    /** Petit message à l'écran (téléphone et Android Auto). */
+    fun message(text: String) = main.post { emit { it.onMessage(text) } }
+
+    /** Alertes placées sur l'itinéraire entre from et to mètres devant la position. */
+    fun routeAlertsAhead(loc: Location, from: Double, to: Double): List<Pair<Alert, Double>> {
+        val r = route ?: return emptyList()
+        val along = r.project(loc.latitude, loc.longitude, segmentHint).along
+        return routeAlerts.map { (a, at) -> a to (at - along) }.filter { it.second in from..to }
+    }
 
     /** Ouvre l'appli sur le téléphone. */
     fun launchIntent(context: Context): Intent =
