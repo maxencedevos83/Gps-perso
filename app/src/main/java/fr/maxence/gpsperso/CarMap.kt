@@ -459,8 +459,15 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
             this.rightMargin = rightMargin
             topMargin = visible.top + margin
         }
+        // Vignette du rond-point / de la sortie plus petite, calée à droite, pour mieux voir la carte
+        val junctionWidth = minOf(panelWidth, ds(185))
+        junctionFrame?.layoutParams = (junctionFrame?.layoutParams as? LinearLayout.LayoutParams)?.apply {
+            width = junctionWidth
+            gravity = Gravity.END
+        }
+        junctionFrame?.requestLayout()
         junctionView?.layoutParams = (junctionView?.layoutParams as? FrameLayout.LayoutParams)?.apply {
-            height = minOf((panelWidth * 0.75).toInt(), (visible.height() * 0.45).toInt())
+            height = minOf((junctionWidth * 0.72).toInt(), (visible.height() * 0.36).toInt())
         }
         // Pastille unique : limitation à gauche, vitesse à droite (un seul rond sans limitation connue)
         val badgeH = ds(64)

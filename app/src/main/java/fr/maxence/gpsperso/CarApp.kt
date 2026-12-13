@@ -162,7 +162,7 @@ object CarUi {
     }
 
     fun step(m: Maneuver): Step {
-        val b = Step.Builder(m.instruction).setManeuver(carManeuver(m))
+        val b = Step.Builder(shortCue(m)).setManeuver(carManeuver(m))
         m.sign?.takeIf { it.isNotBlank() }?.let { b.setRoad(it) }
         val lanes = m.lanes
         if (!lanes.isNullOrEmpty()) {
@@ -177,6 +177,20 @@ object CarUi {
             b.setLanesImage(lanesIcon(m, lanes))
         }
         return b.build()
+    }
+
+    /**
+     * Texte court pour la carte de direction d'Android Auto (elle grandit avec le texte et cachait
+     * la carte) : « 4e sortie » au rond-point, sinon le nom de la route ; la phrase complète est dite à voix haute.
+     */
+    private fun shortCue(m: Maneuver): String {
+        val road = m.sign?.takeIf { it.isNotBlank() } ?: m.toStreets.firstOrNull { it.isNotBlank() }
+        if (m.kind == Maneuver.Kind.ROUNDABOUT && m.roundaboutExit > 0) {
+            val n = m.roundaboutExit
+            val exit = if (n == 1) "1re sortie" else "${n}e sortie"
+            return if (road != null) "$exit · $road" else exit
+        }
+        return road ?: m.instruction
     }
 
     /** Rond-point : numéro de la sortie et son angle réel, pour que la carte d'Android Auto l'affiche. */
@@ -327,17 +341,15 @@ class NavScreen(carContext: CarContext, private val carMap: CarMap) : Screen(car
         val route = Nav.route
         val dest = Nav.destination
         if (Nav.navigating && route != null) {
-            strip.addAction(CarUi.action("Arrêter") { Nav.stopNavigation() })
-            strip.addAction(CarUi.action("Signaler") { screenManager.push(ReportScreen(carContext)) })
-            strip.addAction(CarUi.action("Étape") { screenManager.push(StationsScreen(carContext)) })
-            strip.addAction(CarUi.action("Réglages") { screenManager.push(SettingsScreen(carContext)) })
+            // Un seul bouton « Menu », qu'Android Auto cache pendant le guidage et réaffiche d'un toucher
+            strip.addAction(CarUi.action("☰ Menu") { screenManager.push(NavMenuScreen(carContext)) })
             val p = Nav.lastProgress
             val man = p?.maneuver
             if (p == null || man == null) {
                 b.setNavigationInfo(RoutingInfo.Builder().setLoading(true).build())
             } else {
                 val info = RoutingInfo.Builder().setCurrentStep(CarUi.step(man), CarUi.distance(p.maneuverDistance))
-                p.nextManeuver?.let { info.setNextStep(CarUi.step(it)) }
+                // Pas de ligne « Puis » : la carte de direction reste petite (la suite est annoncée à la voix)
                 b.setNavigationInfo(info.build())
                 val color = when {
                     p.trafficDelay >= 600 -> CarColor.RED
@@ -885,5 +897,24 @@ class VoiceScreen(carContext: CarContext) : Screen(carContext) {
         }
         if (!text.isNullOrBlank()) r.addText(text)
         return r.build()
+    }
+}
+
+/** Menu du guidage : tout ce qui était dans la barre d'actions, regroupé derrière un seul bouton. */
+class NavMenuScreen(carContext: CarContext) : Screen(carContext) {
+    override fun onGetTemplate(): Template {
+        val list = ItemList.Builder()
+        fun item(title: String, onClick: () -> Unit) =
+            list.addItem(Row.Builder().setTitle(title).setOnClickListener { onClick() }.build())
+        item("⚠️  Signaler") { screenManager.push(ReportScreen(carContext)) }
+        item("⛽  Ajouter une étape") { screenManager.push(StationsScreen(carContext)) }
+        item("🛣️  Info trafic autoroute") { screenManager.push(HighwayScreen(carContext)) }
+        item("🔊  Annonces vocales") { screenManager.push(SoundScreen(carContext)) }
+        item("⚙️  Réglages") { screenManager.push(SettingsScreen(carContext)) }
+        item("⏹  Arrêter le guidage") {
+            Nav.stopNavigation()
+            screenManager.pop()
+        }
+        return ListTemplate.Builder().setTitle("Menu").setHeaderAction(Action.BACK).setSingleList(list.build()).build()
     }
 }
