@@ -139,6 +139,10 @@ class MainActivity : Activity(), Nav.Listener {
         setContentView(R.layout.activity_main)
         Nav.init(this)
         Nav.addListener(this)
+        FullMap.onReady = {
+            toast("Carte France + Espagne installée")
+            if (map != null) loadStyle(darkStyle ?: wantDark())
+        }
         Voice.onCloudError = { msg ->
             val eleven = settings.voiceSource == "eleven"
             Sheet(this).title("Voix ${Voice.cloudName()} indisponible", "L'appli utilise la voix du téléphone en attendant")
@@ -328,7 +332,9 @@ class MainActivity : Activity(), Nav.Listener {
         val m = map ?: return
         darkStyle = dark
         style = null
-        m.setStyle(Style.Builder().fromUri(if (dark) STYLE_DARK else STYLE_URL)) { s ->
+        val local = FullMap.styleJson(this, dark)
+        val builder = if (local != null) Style.Builder().fromJson(local) else Style.Builder().fromUri(if (dark) STYLE_DARK else STYLE_URL)
+        m.setStyle(builder) { s ->
             style = s
             setupLayers(s)
             updateTrafficLayer()
@@ -2595,7 +2601,8 @@ class MainActivity : Activity(), Nav.Listener {
         Sheet(this).title("❓  Aide et nouveautés", "GPS Perso · version ${BuildConfig.VERSION_NAME}")
             .sectionTitle("Nouveautés")
             .text(
-                "🛣️ Info trafic autoroute façon 107.7 : sur autoroute, le GPS annonce les accidents, bouchons, fermetures et dangers des 60 km à venir (à l'entrée, toutes les 20 min et dès qu'un nouvel événement apparaît). Et la vraie radio 107.7 en direct (VINCI Autoroutes, Sanef, Autoroute Info), au bouton ou automatiquement sur autoroute : menu ☰ › Info trafic autoroute, ou Réglages sur Android Auto.\n" +
+                "📦 Rouler sans réseau en France et en Espagne (Cartes hors ligne › Télécharger toute la carte) : la carte s'affiche partout et les trajets se calculent sur le téléphone, recalcul compris, sur le téléphone comme sur Android Auto.\n" +
+                    "🛣️ Info trafic autoroute façon 107.7 : sur autoroute, le GPS annonce les accidents, bouchons, fermetures et dangers des 60 km à venir (à l'entrée, toutes les 20 min et dès qu'un nouvel événement apparaît). Et la vraie radio 107.7 en direct (VINCI Autoroutes, Sanef, Autoroute Info), au bouton ou automatiquement sur autoroute : menu ☰ › Info trafic autoroute, ou Réglages sur Android Auto.\n" +
                     "🛠️ Android Auto : correction du plantage au choix d'une adresse (écran de choix du trajet).\n" +
                     "🚘 Android Auto comme sur le téléphone : vue plus large (Réglages › Distance de vue), voiture sous la carte de direction, fenêtre d'alerte radar / zone de danger avec ta vitesse, schéma du rond-point ou de la sortie, choix entre plusieurs trajets avant le départ, et bouton Réglages (voix ElevenLabs, annonces, péages, zones de danger, taille). Sourdine en un geste avec le haut-parleur à droite.\n" +
                     "🚘 Android Auto : voiture, vitesse, limitation, alertes et tracé plus gros (taille réglable dans Affichage de la carte › Taille sur Android Auto).\n" +
@@ -2969,8 +2976,10 @@ class MainActivity : Activity(), Nav.Listener {
 
     private fun showOfflineMaps() {
         val sheet = Sheet(this).title("📥  Cartes hors ligne", "Rues et noms de lieux gardés sur le téléphone")
-        sheet.text("Le calcul d'itinéraire, le trafic et la recherche demandent toujours du réseau ; la carte, elle, s'affiche sans.", "#5F6368", 13f)
-        sheet.sectionTitle("Télécharger")
+        sheet.text(if (FullMap.ROUTING.isInstalled(this)) "Sans réseau : carte et itinéraires fonctionnent ; le trafic, les alertes en direct et la recherche d'adresses attendent le réseau (favoris et récents restent utilisables)."
+            else "Le calcul d'itinéraire, le trafic et la recherche demandent du réseau, sauf avec la carte complète ci-dessous qui calcule aussi les trajets sur le téléphone.", "#5F6368", 13f)
+        addFullMapSection(sheet)
+        sheet.sectionTitle("Ou seulement une zone")
         lastLocation?.let { loc ->
             sheet.item("📍", "Autour de moi", "Rayon de 30 km · environ 30 à 80 Mo", "#E6F4EA") {
                 downloadOffline("Autour de ma position", listOf(Offline.boundsAround(loc.latitude, loc.longitude, 30.0)))
@@ -3003,6 +3012,56 @@ class MainActivity : Activity(), Nav.Listener {
                 })
             }
         }
+    }
+
+    /** Carte complète France + Espagne (un seul fichier de plusieurs Go, voir FullMap). */
+    private fun addFullMapSection(sheet: Sheet) {
+        sheet.sectionTitle("Carte complète France + Espagne")
+        when {
+            FullMap.running -> {
+                val pct = if (FullMap.totalBytes > 0) FullMap.doneBytes * 100 / FullMap.totalBytes else 0
+                sheet.text("⏳ ${FullMap.status.ifBlank { "Téléchargement" }} · $pct % (${FullMap.formatSize(FullMap.doneBytes)} sur ${FullMap.formatSize(FullMap.totalBytes)}). Il continue écran éteint ; suivez-le dans la notification.")
+                sheet.item("⏸️", "Mettre en pause", "Il reprendra là où il s'est arrêté", "#FEF7E0") { FullMap.stop() }
+            }
+            FullMap.installed(this) -> {
+                val date = FullMap.installedDate(this)?.let { " · données du $it" } ?: ""
+                val routing = if (FullMap.ROUTING.isInstalled(this)) "Les trajets se calculent aussi sans réseau (y compris le recalcul après une erreur de route)."
+                    else "Itinéraires hors ligne pas encore installés : touchez « Mettre à jour » pour les ajouter."
+                sheet.text("✅ Installée (${FullMap.formatSize(FullMap.installedBytes(this))}$date). La carte s'affiche partout en France et en Espagne sans réseau, sur le téléphone et Android Auto. $routing")
+                val on = settings.useFullMap
+                sheet.item(if (on) "🗺️" else "🌐", if (on) "Carte du téléphone utilisée" else "Carte en ligne utilisée", "Toucher pour passer à la carte ${if (on) "en ligne (plus récente)" else "du téléphone"}", "#E6F4EA") {
+                    settings.useFullMap = !on
+                    loadStyle(darkStyle ?: wantDark())
+                }
+                sheet.item("🔄", "Mettre à jour la carte", "Télécharge ce qui a changé ou manque (carte, itinéraires)", "#E8F0FE") {
+                    confirmFullMap(update = true)
+                }
+                sheet.item("🗑️", "Supprimer la carte complète", "Libère ${FullMap.formatSize(FullMap.installedBytes(this))}", "#FCE8E6") {
+                    Sheet(this).title("Supprimer la carte complète ?", "Carte et itinéraires hors ligne ; il faudra les retélécharger pour rouler sans réseau")
+                        .primary("Supprimer", "#D93025") { FullMap.delete(this); loadStyle(darkStyle ?: wantDark()); toast("Carte supprimée") }
+                        .secondary("Annuler") {}
+                        .show()
+                }
+            }
+            else -> {
+                val partial = FullMap.partialBytes(this)
+                if (FullMap.status.isNotBlank()) sheet.text("⚠️ ${FullMap.status}", "#B06000", 13f)
+                sheet.item("📦", if (partial > 0) "Reprendre le téléchargement" else "Télécharger toute la carte",
+                    if (partial > 0) "${FullMap.formatSize(partial)} déjà téléchargés" else "Carte + itinéraires · environ 6 à 9 Go · Wi-Fi conseillé", "#E6F4EA") {
+                    confirmFullMap(update = false)
+                }
+            }
+        }
+    }
+
+    private fun confirmFullMap(update: Boolean) {
+        val free = FullMap.dir(this).let { it.mkdirs(); it.usableSpace }
+        Sheet(this).title("📦  Carte France + Espagne", "Place libre sur le téléphone : ${FullMap.formatSize(free)}")
+            .text("Plusieurs Go à télécharger une seule fois. Le téléchargement continue écran éteint et reprend là où il s'est arrêté en cas de coupure." +
+                if (update) "\n\nL'ancienne carte reste utilisée jusqu'à la fin, puis elle est remplacée (il faut donc la place pour les deux le temps de la mise à jour)." else "")
+            .primary("Wi-Fi seulement") { FullMap.start(this, allowMobile = false); toast("Téléchargement lancé : suivez-le dans la notification") }
+            .secondary("Aussi en données mobiles") { FullMap.start(this, allowMobile = true); toast("Téléchargement lancé : suivez-le dans la notification") }
+            .show()
     }
 
     private fun downloadOffline(name: String, boxes: List<LatLngBounds>) {
@@ -3064,6 +3123,7 @@ class MainActivity : Activity(), Nav.Listener {
 
     override fun onDestroy() {
         Nav.removeListener(this)
+        FullMap.onReady = null
         Voice.onCloudError = null
         Nav.detach(this)
         io.shutdownNow()

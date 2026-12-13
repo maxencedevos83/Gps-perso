@@ -36,7 +36,7 @@ object Net {
             .put("filters", JSONObject()
                 .put("attributes", JSONArray(listOf("edge.speed_limit", "edge.road_class", "matched.edge_index", "matched.type")))
                 .put("action", "include"))
-        val json = JSONObject(request(VALHALLA_TRACE, body.toString(), timeoutMs = 10_000))
+        val json = JSONObject(valhalla("trace_attributes", body.toString(), 10_000))
         val edges = json.optJSONArray("edges") ?: return null
         val matched = json.optJSONArray("matched_points") ?: return null
         var edgeIndex = -1
@@ -57,6 +57,28 @@ object Net {
         "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
     )
     private val overpassLock = Any()
+
+    /** Dernier itinéraire calculé sur le téléphone (sans réseau), pour le signaler à l'écran. */
+    @Volatile var lastRouteOffline = false
+
+    /**
+     * Requête Valhalla : serveur en ligne, ou moteur du téléphone (OfflineRouter) quand il n'y a pas
+     * de réseau ou que le serveur ne répond pas, si le graphe France + Espagne est téléchargé.
+     */
+    private fun valhalla(action: String, body: String, timeoutMs: Int): String {
+        val url = if (action == "trace_attributes") VALHALLA_TRACE else VALHALLA
+        if (OfflineRouter.available && OfflineRouter.offline) {
+            if (action == "route") lastRouteOffline = true
+            return OfflineRouter.request(action, body)
+        }
+        return try {
+            request(url, body, timeoutMs = timeoutMs).also { if (action == "route") lastRouteOffline = false }
+        } catch (e: IOException) {
+            if (!OfflineRouter.available) throw e
+            if (action == "route") lastRouteOffline = true
+            OfflineRouter.request(action, body)
+        }
+    }
 
     fun request(
         url: String,
@@ -213,7 +235,7 @@ object Net {
             .put("costing_options", costingOptions())
             .put("directions_options", JSONObject().put("language", "fr-FR").put("units", "kilometers"))
         if (alternates > 0) body.put("alternates", alternates)
-        val json = JSONObject(request(VALHALLA, body.toString(), timeoutMs = timeoutMs))
+        val json = JSONObject(valhalla("route", body.toString(), timeoutMs))
         val list = arrayListOf(parseTrip(json.getJSONObject("trip")))
         json.optJSONArray("alternates")?.let { alts ->
             for (i in 0 until alts.length()) alts.optJSONObject(i)?.optJSONObject("trip")?.let { list += parseTrip(it) }
@@ -324,7 +346,7 @@ object Net {
             .put("costing_options", costingOptions())
             .put("format", "osrm")
             .put("directions_options", JSONObject().put("language", "fr-FR").put("units", "kilometers"))
-        val json = JSONObject(request(VALHALLA, body.toString()))
+        val json = JSONObject(valhalla("route", body.toString(), 30_000))
         val legs = json.getJSONArray("routes").getJSONObject(0).getJSONArray("legs")
         val found = ArrayList<Pair<DoubleArray, List<Lane>>>()
         for (l in 0 until legs.length()) {

@@ -19,6 +19,10 @@ android {
         buildConfigField("String", "LUFOP_KEY", "\"${System.getenv("LUFOP_KEY") ?: ""}\"")
         buildConfigField("String", "GOOGLE_KEY", "\"${System.getenv("GOOGLE_KEY") ?: ""}\"")
         buildConfigField("String", "ELEVENLABS_KEY", "\"${System.getenv("ELEVENLABS_KEY") ?: ""}\"")
+        // Téléphones ARM seulement : le moteur d'itinéraires hors ligne (Valhalla) pèse lourd par architecture.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     buildFeatures {
@@ -65,4 +69,8 @@ dependencies {
     implementation("androidx.core:core:1.13.1")
     // Position fusionnée (même source que Google Maps)
     implementation("com.google.android.gms:play-services-location:21.3.0")
+    // Itinéraires hors ligne : moteur Valhalla embarqué (graphe France + Espagne téléchargé à part)
+    implementation("io.github.rallista:valhalla-mobile:0.6.6")
+    implementation("io.github.rallista:valhalla-models-config:0.6.0")
+    implementation("com.squareup.moshi:moshi-kotlin:1.15.1")
 }
