@@ -20,7 +20,9 @@ jobs:
       - uses: actions/checkout@v5
       - name: Libérer de la place sur le disque
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            /usr/local/.ghcup /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium /usr/local/lib/node_modules \
+            /opt/hostedtoolcache/go /opt/hostedtoolcache/PyPy /opt/hostedtoolcache/Ruby /opt/hostedtoolcache/node /opt/az /opt/microsoft /opt/google
           sudo docker image prune --all --force || true
           df -h /
       - uses: actions/setup-java@v5
@@ -48,12 +50,17 @@ jobs:
       - name: Fabriquer les tuiles (Planetiler, zoom 0 à 14)
         run: |
           curl -sSL --retry 5 -o planetiler.jar https://github.com/onthegomap/planetiler/releases/latest/download/planetiler.jar
-          java -Xmx12g -jar planetiler.jar \
+          # Disque et mémoire limités (16 Go de RAM) : tas Java modéré pour laisser la place aux
+          # fichiers mappés, et le fichier OSM supprimé dès qu'il est lu (le tri a besoin de place).
+          # Journal disque/mémoire toutes les 5 min, pour comprendre un éventuel arrêt brutal
+          (while true; do echo "SURVEILLANCE $(df -h / | tail -1) | $(free -g | sed -n 2p)"; sleep 300; done) &
+          java -Xmx9g -jar planetiler.jar \
             --osm-path=data/fr-es.osm.pbf \
             --download \
             --bounds=-18.4,27.5,9.7,51.2 \
             --output=fr-es.pmtiles \
-            --nodemap-type=sparsearray --storage=mmap
+            --nodemap-type=sparsearray --storage=mmap \
+            --free-osm-after-read --free-natural-earth-after-read
           rm -rf data
           ls -lh fr-es.pmtiles; df -h /
       - name: Styles, polices et icônes
