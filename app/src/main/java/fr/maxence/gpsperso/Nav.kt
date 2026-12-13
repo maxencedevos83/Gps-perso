@@ -146,6 +146,7 @@ object Nav : LocationListener {
         if (::app.isInitialized) return
         app = context.applicationContext
         Bg.init(app)
+        OfflineRouter.init(app)
         settings = Settings(app)
         ignoredCache = settings.ignoredAlerts
         alertStore = AlertStore(app)

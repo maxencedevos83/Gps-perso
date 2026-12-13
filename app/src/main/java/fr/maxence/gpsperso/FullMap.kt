@@ -31,7 +31,6 @@ import java.util.zip.ZipInputStream
  * (carte-extras.zip). Une fois installée, la carte s'affiche sans aucun réseau.
  */
 object FullMap {
-    private const val BASE = "https://github.com/maxencedevos83/gps-perso/releases/download/carte-fr-es/"
     private const val USER_AGENT = "GPSPerso/0.1 (application personnelle Android)"
 
     @Volatile var running = false
@@ -51,21 +50,15 @@ object FullMap {
     private val styleCache = HashMap<Boolean, String>()
 
     fun dir(ctx: Context): File = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "carte")
-    private fun tiles(ctx: Context) = File(dir(ctx), "fr-es.pmtiles")
-    private fun partial(ctx: Context) = File(dir(ctx), "fr-es.pmtiles.tmp")
-    private fun okFile(ctx: Context) = File(dir(ctx), "ok.json")
-
     /** Carte installée et complète (même si l'utilisateur l'a désactivée). */
-    fun installed(ctx: Context): Boolean = okFile(ctx).exists() && tiles(ctx).exists()
+    fun installed(ctx: Context): Boolean = MAP.isInstalled(ctx)
 
     /** Date de la carte installée (AAAA-MM-JJ), ou null. */
-    fun installedDate(ctx: Context): String? = try {
-        JSONObject(okFile(ctx).readText()).optString("date").ifBlank { null }
-    } catch (e: Exception) { null }
+    fun installedDate(ctx: Context): String? = MAP.date(ctx)
 
-    fun installedBytes(ctx: Context): Long = if (installed(ctx)) tiles(ctx).length() else 0L
+    fun installedBytes(ctx: Context): Long = MAP.bytes(ctx) + ROUTING.bytes(ctx)
 
-    fun partialBytes(ctx: Context): Long = partial(ctx).let { if (it.exists()) it.length() else 0L }
+    fun partialBytes(ctx: Context): Long = MAP.partialBytes(ctx) + ROUTING.partialBytes(ctx)
 
     /**
      * Style MapLibre (JSON) qui lit la carte locale, ou null si elle n'est pas installée ou désactivée :
@@ -96,6 +89,7 @@ object FullMap {
     fun delete(ctx: Context) {
         cancel = true
         styleCache.clear()
+        OfflineRouter.reset()
         dir(ctx).deleteRecursively()
         doneBytes = 0; totalBytes = 0; status = ""
     }
@@ -104,76 +98,108 @@ object FullMap {
         if (bytes >= 1_000_000_000L) String.format(Locale.FRANCE, "%.1f Go", bytes / 1e9)
         else String.format(Locale.FRANCE, "%.0f Mo", bytes / 1e6)
 
-    /** Téléchargement complet (dans le service, fil d'arrière-plan). progress(fait, total). */
+    /**
+     * Téléchargement complet (dans le service, fil d'arrière-plan) : la carte, puis le graphe
+     * d'itinéraires (s'il est publié). progress(fait, total) sur l'ensemble.
+     */
     internal fun run(ctx: Context, progress: (Long, Long) -> Unit): String? {
         running = true
         cancel = false
         try {
             val d = dir(ctx).apply { mkdirs() }
             status = "Recherche de la carte…"
-            val manifest = JSONObject(String(fetch(BASE + "carte.json"), Charsets.UTF_8))
-            val date = manifest.optString("date")
-            val parts = manifest.getJSONArray("parts")
-            val extras = manifest.getJSONObject("extras")
-            if (installed(ctx) && installedDate(ctx) == date) {
-                status = "La carte est déjà à jour (données du $date)"
+            val packs = ArrayList<Pair<Pack, JSONObject>>()
+            for (pack in listOf(MAP, ROUTING)) {
+                val m = try {
+                    JSONObject(String(fetch(pack.base + pack.manifest), Charsets.UTF_8))
+                } catch (e: IOException) {
+                    if (pack === MAP) throw e else null // graphe pas encore publié : la carte seule
+                } ?: continue
+                if (pack.isInstalled(ctx) && pack.date(ctx) == m.optString("date")) continue
+                packs += pack to m
+            }
+            if (packs.isEmpty()) {
+                status = "Déjà à jour"
                 return null
             }
-            totalBytes = manifest.getLong("total") + extras.getLong("size")
-
-            // Morceau commencé d'une autre version de la carte : on repart de zéro.
-            val pending = File(d, "en-cours.json")
-            val pendingDate = try { JSONObject(pending.readText()).optString("date") } catch (e: Exception) { "" }
-            if (pendingDate != date) partial(ctx).delete()
-            pending.writeText(JSONObject().put("date", date).toString())
-
-            val already = partialBytes(ctx)
-            val need = totalBytes - already + 300_000_000L
+            totalBytes = packs.sumOf { (_, m) -> m.getLong("total") + (m.optJSONObject("extras")?.getLong("size") ?: 0L) }
+            doneBytes = 0
+            val need = totalBytes - packs.sumOf { (p, m) -> p.partialBytes(ctx, m.optString("date")) } + 300_000_000L
             if (d.usableSpace < need) {
                 return "Pas assez de place : il faut ${formatSize(need)} libres (${formatSize(d.usableSpace)} disponibles)"
             }
-
-            // 1. Polices, icônes et styles (quelques dizaines de Mo)
-            status = "Polices et styles…"
-            val zip = File(d, "extras.zip")
-            zip.delete()
-            download(ctx, BASE + extras.getString("name"), zip, 0L) { }
-            unzip(zip, d)
-            zip.delete()
-            styleCache.clear()
-            val extrasSize = extras.getLong("size")
-
-            // 2. Les morceaux, recollés dans un seul fichier, avec reprise.
-            val out = partial(ctx)
-            var start = 0L
-            for (i in 0 until parts.length()) {
-                val p = parts.getJSONObject(i)
-                val size = p.getLong("size")
-                val have = (out.length() - start).coerceIn(0L, size)
-                if (have < size) {
-                    status = "Carte : morceau ${i + 1} sur ${parts.length()}"
-                    download(ctx, BASE + p.getString("name"), out, have) { written ->
-                        doneBytes = extrasSize + start + written
-                        progress(doneBytes, totalBytes)
-                    }
-                }
-                start += size
-                if (out.length() != start) throw IOException("Morceau ${i + 1} incomplet")
+            for ((pack, m) in packs) {
+                val before = doneBytes
+                downloadPack(ctx, pack, m) { done -> doneBytes = before + done; progress(doneBytes, totalBytes) }
+                if (pack === MAP) { styleCache.clear(); main.post { onReady?.invoke() } }
+                if (pack === ROUTING) OfflineRouter.reset()
             }
-            if (out.length() != manifest.getLong("total")) return "Taille finale inattendue"
-            tiles(ctx).delete()
-            if (!out.renameTo(tiles(ctx))) return "Impossible de finaliser le fichier"
-            okFile(ctx).writeText(JSONObject().put("date", date).put("size", tiles(ctx).length()).toString())
-            pending.delete()
-            styleCache.clear()
             status = ""
-            main.post { onReady?.invoke() }
             return null
         } catch (e: Exception) {
             return if (cancel) "Téléchargement mis en pause" else (e.message ?: e.javaClass.simpleName)
         } finally {
             running = false
         }
+    }
+
+    /** Un fichier découpé en morceaux dans une release GitHub, recollé sur le téléphone avec reprise. */
+    class Pack(val label: String, tag: String, val manifest: String, val fileName: String) {
+        val base = "https://github.com/maxencedevos83/gps-perso/releases/download/$tag/"
+        fun file(ctx: Context) = File(FullMap.dir(ctx), fileName)
+        fun partial(ctx: Context) = File(FullMap.dir(ctx), "$fileName.tmp")
+        fun ok(ctx: Context) = File(FullMap.dir(ctx), "$fileName.ok")
+        fun pending(ctx: Context) = File(FullMap.dir(ctx), "$fileName.en-cours")
+        fun isInstalled(ctx: Context) = ok(ctx).exists() && file(ctx).exists()
+        fun date(ctx: Context): String? = try { JSONObject(ok(ctx).readText()).optString("date").ifBlank { null } } catch (e: Exception) { null }
+        fun bytes(ctx: Context): Long = if (isInstalled(ctx)) file(ctx).length() else 0L
+        fun partialBytes(ctx: Context, date: String? = null): Long {
+            val f = partial(ctx)
+            if (!f.exists()) return 0L
+            if (date != null && (try { pending(ctx).readText() } catch (e: Exception) { "" }) != date) return 0L
+            return f.length()
+        }
+    }
+
+    val MAP = Pack("Carte", "carte-fr-es", "carte.json", "fr-es.pmtiles")
+    val ROUTING = Pack("Itinéraires", "routage-fr-es", "routage.json", "valhalla.tar")
+
+    private fun downloadPack(ctx: Context, pack: Pack, m: JSONObject, progress: (Long) -> Unit) {
+        val date = m.optString("date")
+        val parts = m.getJSONArray("parts")
+        // Morceau commencé d'une autre version : on repart de zéro.
+        if ((try { pack.pending(ctx).readText() } catch (e: Exception) { "" }) != date) pack.partial(ctx).delete()
+        pack.pending(ctx).writeText(date)
+
+        var extrasSize = 0L
+        m.optJSONObject("extras")?.let { extras ->
+            status = "Polices et styles…"
+            val zip = File(dir(ctx), "extras.zip")
+            zip.delete()
+            download(ctx, pack.base + extras.getString("name"), zip, 0L) { }
+            unzip(zip, dir(ctx))
+            zip.delete()
+            extrasSize = extras.getLong("size")
+        }
+        val out = pack.partial(ctx)
+        var start = 0L
+        for (i in 0 until parts.length()) {
+            val p = parts.getJSONObject(i)
+            val size = p.getLong("size")
+            val have = (out.length() - start).coerceIn(0L, size)
+            if (have < size) {
+                status = "${pack.label} : morceau ${i + 1} sur ${parts.length()}"
+                val offset = start
+                download(ctx, pack.base + p.getString("name"), out, have) { written -> progress(extrasSize + offset + written) }
+            }
+            start += size
+            if (out.length() != start) throw IOException("${pack.label} : morceau ${i + 1} incomplet")
+        }
+        if (out.length() != m.getLong("total")) throw IOException("${pack.label} : taille finale inattendue")
+        pack.file(ctx).delete()
+        if (!out.renameTo(pack.file(ctx))) throw IOException("${pack.label} : impossible de finaliser le fichier")
+        pack.ok(ctx).writeText(JSONObject().put("date", date).put("size", pack.file(ctx).length()).toString())
+        pack.pending(ctx).delete()
     }
 
     private fun fetch(url: String): ByteArray {
