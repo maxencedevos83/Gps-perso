@@ -4,12 +4,26 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: Débit de téléchargement OpenStreetMap
+      - name: Flux Radio VINCI Autoroutes 107.7 (annuaire radio-browser)
         run: |
-          for u in \
-            https://download.geofabrik.de/europe/france-latest.osm.pbf \
-            https://download.openstreetmap.fr/extracts/europe/france-latest.osm.pbf \
-            https://download.openstreetmap.fr/extracts/europe/spain-latest.osm.pbf \
-            https://download.geofabrik.de/europe/spain-latest.osm.pbf ; do
-            curl -sSL -o /dev/null --max-time 60 -w "$u  code=%{http_code} vitesse=%{speed_download} octets/s taille_lue=%{size_download}\n" "$u" || true
-          done
+          python3 - <<'PY'
+          import urllib.request, json, urllib.parse
+          seen=set()
+          for q in ("vinci autoroutes","107.7","autoroute info","sanef 107.7","radio trafic"):
+            u="https://de1.api.radio-browser.info/json/stations/byname/"+urllib.parse.quote(q)
+            try:
+              data=json.loads(urllib.request.urlopen(urllib.request.Request(u,headers={'User-Agent':'GPSPerso/0.1 probe'}),timeout=30).read())
+            except Exception as e:
+              print(q,'ERR',e); continue
+            for s in data:
+              key=s['url_resolved']
+              if key in seen: continue
+              seen.add(key)
+              ok='?'
+              try:
+                r=urllib.request.urlopen(urllib.request.Request(key,headers={'User-Agent':'GPSPerso/0.1 probe','Icy-MetaData':'0'}),timeout=10)
+                ok=f"{r.status} {r.headers.get('Content-Type')} {len(r.read(4096))}o"
+              except Exception as e:
+                ok='ERR '+str(e)[:60]
+              print(json.dumps({'name':s['name'],'url':s['url'],'resolved':key,'codec':s['codec'],'br':s['bitrate'],'lastcheckok':s['lastcheckok'],'votes':s['votes'],'test':ok},ensure_ascii=False))
+          PY

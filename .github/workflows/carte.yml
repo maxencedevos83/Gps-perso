@@ -28,11 +28,14 @@ jobs:
           distribution: temurin
           java-version: 21
       - name: Télécharger OpenStreetMap (France, Espagne, Andorre, Monaco)
+        timeout-minutes: 60
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
           mkdir -p data
           for p in france spain andorra monaco; do
-            curl -sSL --retry 5 -o data/$p.osm.pbf https://download.geofabrik.de/europe/$p-latest.osm.pbf
+            # Miroir OpenStreetMap France (~35 Mo/s depuis GitHub, contre ~1 Mo/s chez Geofabrik), Geofabrik en secours
+            curl -sSL --retry 5 --fail -o data/$p.osm.pbf https://download.openstreetmap.fr/extracts/europe/$p-latest.osm.pbf \
+              || curl -sSL --retry 5 --fail -o data/$p.osm.pbf https://download.geofabrik.de/europe/$p-latest.osm.pbf
           done
           ls -lh data
           osmium merge data/france.osm.pbf data/spain.osm.pbf data/andorra.osm.pbf data/monaco.osm.pbf -o data/fr-es.osm.pbf
@@ -56,11 +59,12 @@ jobs:
           ls -lh carte-extras.zip
       - name: Découper en morceaux (GitHub limite à 2 Go par fichier)
         run: |
-          split -b 1900M -d -a 2 fr-es.pmtiles fr-es.pmtiles.part
+          # Nom unique par fabrication : deux fabrications simultanées ne mélangent pas leurs morceaux
+          split -b 1900M -d -a 2 fr-es.pmtiles fr-es.pmtiles.r${{ github.run_id }}.part
           rm fr-es.pmtiles
           python3 - <<'PY'
           import os, json, glob, time
-          parts = sorted(glob.glob("fr-es.pmtiles.part*"))
+          parts = sorted(glob.glob("fr-es.pmtiles.r*.part*"))
           m = {
             "date": time.strftime("%Y-%m-%d"),
             "total": sum(os.path.getsize(p) for p in parts),
@@ -82,4 +86,4 @@ jobs:
           files: |
             carte.json
             carte-extras.zip
-            fr-es.pmtiles.part*
+            fr-es.pmtiles.r${{ github.run_id }}.part*
