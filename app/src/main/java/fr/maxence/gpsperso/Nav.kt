@@ -39,6 +39,11 @@ object Nav : LocationListener {
         val remaining: Double,
         val remainingTime: Double,
         val trafficDelay: Double,
+        /** Prochaine gare de péage sur le trajet et sa distance (m). */
+        val nextToll: TollGate? = null,
+        val nextTollDistance: Double = 0.0,
+        /** Péages restant à payer jusqu'à l'arrivée (€), 0 si inconnus. */
+        val tollsAhead: Double = 0.0,
     ) {
         val arrivalMillis: Long get() = System.currentTimeMillis() + (remainingTime * 1000).toLong()
     }
@@ -358,6 +363,7 @@ object Nav : LocationListener {
             r.herePoints = info.points
             r.hereLimits = info.limits
             r.tollCost = info.tollCost
+            r.tollGates = placeTolls(r, info.tollGates)
             if (applyLimits && route === r) SpeedLimit.setRouteLimits(info.points, info.limits)
         } catch (e: Exception) {
             if (applyLimits) main.post { emit { it.onMessage("HERE indisponible : ${e.message?.take(80)}") } }
@@ -372,6 +378,36 @@ object Nav : LocationListener {
         main.post {
             if (route === r) emit { it.onEtaChanged() }
             if (r in routeOptions) emit { it.onRouteOptions(routeOptions) }
+        }
+    }
+
+    /** Place chaque gare de péage HERE sur le tracé Valhalla (distance depuis le départ). */
+    private fun placeTolls(r: Route, gates: List<TollGate>): List<TollGate> {
+        gates.forEach { g ->
+            val p = r.project(g.lat, g.lon)
+            g.along = if (p.offRoute < 400) p.along else -1.0
+        }
+        return gates.sortedBy { if (it.along < 0) Double.MAX_VALUE else it.along }
+    }
+
+    /**
+     * Péages pendant le guidage : annonce du prix à l'approche de la gare (1,5 km),
+     * puis rappel du montant payé et de ce qui reste au passage.
+     */
+    private fun checkTolls(r: Route, along: Double) {
+        for (g in r.tollGates) {
+            if (g.along < 0) continue
+            val d = g.along - along
+            if (d in 300.0..1500.0 && spoken.add("t-${g.key}-near")) {
+                say("Péage dans ${Geo.spokenDistance(d)}" + (g.price?.let { ", ${Geo.spokenPrice(it)}" } ?: ""))
+                emit { it.onMessage("💶 ${g.name} dans ${Geo.formatDistance(d)} : ${g.priceText}") }
+            }
+            if (d < -20 && d > -1500 && spoken.add("t-${g.key}-paid")) {
+                spoken.add("t-${g.key}-near")
+                val left = r.tollsAhead(along)
+                val rest = if (left > 0.05) " · reste ${Geo.formatPrice(left)} de péages" else " · plus de péage ensuite"
+                emit { it.onMessage("💶 ${g.name} : ${g.priceText}$rest") }
+            }
         }
     }
 
@@ -518,8 +554,11 @@ object Nav : LocationListener {
 
         // Durée restante : référence (trafic compris si dispo) au prorata de la distance
         val remainingTime = etaSeconds * remaining / etaDistance
+        checkTolls(r, p.along)
+        val nextToll = r.tollGates.firstOrNull { it.along >= 0 && it.along - p.along > -20 }
         val progress = Progress(man, dist, r.maneuvers.getOrNull(index + 1).takeIf { index >= 0 }, remaining, remainingTime,
-            if (trafficActive()) trafficDelay else 0.0)
+            if (trafficActive()) trafficDelay else 0.0,
+            nextToll, nextToll?.let { it.along - p.along } ?: 0.0, r.tollsAhead(p.along))
         lastProgress = progress
         emit { it.onProgress(progress) }
 
