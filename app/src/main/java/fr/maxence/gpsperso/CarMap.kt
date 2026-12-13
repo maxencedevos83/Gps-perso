@@ -134,19 +134,21 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
             }
         }
         root.addView(reportButton, FrameLayout.LayoutParams(ds(56), ds(56)))
+        // Ville : petite étiquette discrète (texte clair sur fond sombre translucide)
         cityView = TextView(ctx).apply {
-            textSize = 16f * ui
+            textSize = 12f * ui
             maxLines = 1
-            setTextColor(Color.parseColor("#202124"))
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(ds(14), ds(5), ds(14), ds(5))
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER_VERTICAL
+            setTextColor(Color.parseColor("#E8EAED"))
+            setPadding(ds(10), 0, ds(10), 0)
             background = GradientDrawable().apply {
-                cornerRadius = ds(14).toFloat()
-                setColor(Color.WHITE)
+                cornerRadius = ds(12).toFloat()
+                setColor(Color.parseColor("#99202124"))
             }
             visibility = View.GONE
         }
-        root.addView(cityView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(cityView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ds(24)))
         layoutOverlays()
 
         pres.setContentView(root)
@@ -437,7 +439,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
     override fun onCity(name: String?) {
         val v = cityView ?: return
         if (name == null) v.visibility = View.GONE else {
-            v.text = "📍 $name"
+            v.text = name
             v.visibility = View.VISIBLE
         }
     }
@@ -486,12 +488,17 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
             this.rightMargin = rightMargin + (badgeH - ds(56)) / 2
             topMargin = (badgeTop - dp(10) - ds(56)).coerceAtLeast(0)
         }
+        // Ville à gauche, juste au-dessus de l'encart « temps restant » d'Android Auto (bas gauche,
+        // vers 74 % de la hauteur) quand les cartes sont à gauche ; sinon en bas à gauche de la zone libre.
+        val cardsLeft = visible.left > width * 0.15
         cityView?.layoutParams = (cityView?.layoutParams as? FrameLayout.LayoutParams)?.apply {
             gravity = Gravity.TOP or Gravity.START
-            leftMargin = visible.left + margin
-            topMargin = (visible.bottom - margin - ds(34)).coerceAtLeast(0)
+            leftMargin = if (cardsLeft) dp(16) else visible.left + margin
+            topMargin = if (cardsLeft) (height * 0.74 - dp(6) - ds(24)).toInt().coerceAtLeast(0)
+                else (visible.bottom - margin - ds(24)).coerceAtLeast(0)
         }
-        cityView?.maxWidth = (visible.width() - 2 * margin - badgeW - dp(16)).coerceAtLeast(ds(80))
+        cityView?.maxWidth = if (cardsLeft) (visible.left - dp(24)).coerceAtLeast(ds(80))
+            else (visible.width() - 2 * margin - badgeW - dp(16)).coerceAtLeast(ds(80))
         cityView?.requestLayout()
         reportButton?.requestLayout()
         panels?.requestLayout()
