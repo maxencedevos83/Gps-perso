@@ -38,8 +38,12 @@ jobs:
               || curl -sSL --retry 5 --fail -o data/$p.osm.pbf https://download.geofabrik.de/europe/$p-latest.osm.pbf
             ls -lh data/$p.osm.pbf
           done
-          osmium merge data/france.osm.pbf data/spain.osm.pbf data/andorra.osm.pbf data/monaco.osm.pbf -o data/fr-es.osm.pbf
+          # Les extraits n'ont pas tous la même date : un objet de la frontière peut y figurer en deux versions.
+          # On fusionne comme un historique puis on ne garde que la dernière version de chaque objet.
+          osmium merge data/france.osm.pbf data/spain.osm.pbf data/andorra.osm.pbf data/monaco.osm.pbf -o data/fr-es.osh.pbf
           rm data/france.osm.pbf data/spain.osm.pbf data/andorra.osm.pbf data/monaco.osm.pbf
+          osmium time-filter data/fr-es.osh.pbf -o data/fr-es.osm.pbf
+          rm data/fr-es.osh.pbf
           ls -lh data; df -h /
       - name: Construire le graphe Valhalla
         run: |
