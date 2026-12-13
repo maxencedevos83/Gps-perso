@@ -2534,7 +2534,8 @@ class MainActivity : Activity(), Nav.Listener {
         Sheet(this).title("❓  Aide et nouveautés", "GPS Perso · version ${BuildConfig.VERSION_NAME}")
             .sectionTitle("Nouveautés")
             .text(
-                "🚘 Android Auto comme sur le téléphone : vue plus large (Réglages › Distance de vue), voiture sous la carte de direction, fenêtre d'alerte radar / zone de danger avec ta vitesse, schéma du rond-point ou de la sortie, choix entre plusieurs trajets avant le départ, et bouton Réglages (voix ElevenLabs, annonces, péages, zones de danger, taille). Sourdine en un geste avec le haut-parleur à droite.\n" +
+                "🛠️ Android Auto : correction du plantage au choix d'une adresse (écran de choix du trajet).\n" +
+                    "🚘 Android Auto comme sur le téléphone : vue plus large (Réglages › Distance de vue), voiture sous la carte de direction, fenêtre d'alerte radar / zone de danger avec ta vitesse, schéma du rond-point ou de la sortie, choix entre plusieurs trajets avant le départ, et bouton Réglages (voix ElevenLabs, annonces, péages, zones de danger, taille). Sourdine en un geste avec le haut-parleur à droite.\n" +
                     "🚘 Android Auto : voiture, vitesse, limitation, alertes et tracé plus gros (taille réglable dans Affichage de la carte › Taille sur Android Auto).\n" +
                     "🛠️ Correction d'un plantage au passage jour/nuit de la carte (enseignes McDo/BK).\n" +
                     "🚘 Android Auto : voiture à la bonne taille (elle était 3 fois trop petite), vitesse, limitation et alertes rangées à droite au lieu du milieu de l'écran, et voiture moins collée au bord droit.\n" +

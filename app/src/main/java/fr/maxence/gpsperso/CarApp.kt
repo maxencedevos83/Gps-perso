@@ -23,6 +23,7 @@ import androidx.car.app.model.CarText
 import androidx.car.app.model.Toggle
 import androidx.car.app.model.DateTimeWithZone
 import androidx.car.app.model.Distance
+import androidx.car.app.model.DurationSpan
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.MessageTemplate
@@ -654,8 +655,12 @@ class RoutePreviewScreen(carContext: CarContext) : Screen(carContext), Nav.Liste
                 delay >= 60 -> "bouchons +${Geo.formatDuration(delay)}"
                 else -> "trafic fluide"
             }
+            // Android Auto exige une durée (DurationSpan) ou une distance (DistanceSpan) dans chaque
+            // ligne de ce modèle, sinon l'appli plante : le premier caractère est remplacé par la durée.
+            val title = android.text.SpannableString("  · ${Geo.formatDistance(r.totalDistance)}$extra")
+            title.setSpan(DurationSpan.create(time.toLong().coerceAtLeast(0)), 0, 1, android.text.Spanned.SPAN_INCLUSIVE_INCLUSIVE)
             val row = Row.Builder()
-                .setTitle("${Geo.formatDuration(time)} · ${Geo.formatDistance(r.totalDistance)}$extra")
+                .setTitle(title)
                 .addText(listOfNotNull(r.label?.let { "par $it" }, tolls, traffic).joinToString(" · "))
             list.addItem(row.build())
         }
