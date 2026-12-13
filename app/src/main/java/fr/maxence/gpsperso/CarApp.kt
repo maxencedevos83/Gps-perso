@@ -257,6 +257,7 @@ class NavScreen(carContext: CarContext, private val carMap: CarMap) : Screen(car
             override fun onStopNavigation() = Nav.stopNavigation()
         })
         carMap.onFollowingChanged = { invalidate() }
+        carMap.onReport = { screenManager.push(ReportScreen(carContext)) }
         Nav.addListener(this)
         if (Nav.navigating) safe { navManager.navigationStarted() }
         lifecycle.addObserver(object : DefaultLifecycleObserver {
