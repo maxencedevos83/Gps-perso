@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Flux radio 107.7 encore servis en http (sans chiffrement) par les diffuseurs. -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">creacast.com</domain>
+        <domain includeSubdomains="true">autorouteinfo.fr</domain>
+    </domain-config>
+</network-security-config>

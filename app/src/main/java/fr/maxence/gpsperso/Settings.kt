@@ -190,6 +190,21 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("show_bison_fute", true)
         set(v) = prefs.edit().putBoolean("show_bison_fute", v).apply()
 
+    /** Point trafic parlé sur autoroute (façon 107.7). */
+    var highwayInfo: Boolean
+        get() = prefs.getBoolean("highway_info", true)
+        set(v) = prefs.edit().putBoolean("highway_info", v).apply()
+
+    /** Radio 107.7 : "manuel" (bouton seulement) ou "auto" (dès qu'on roule sur autoroute). */
+    var radioMode: String
+        get() = prefs.getString("radio_mode", "manuel") ?: "manuel"
+        set(v) = prefs.edit().putString("radio_mode", v).apply()
+
+    /** Station 107.7 : "auto" (selon la région) ou l'identifiant d'une station de Radio.stations. */
+    var radioStation: String
+        get() = prefs.getString("radio_station", "auto") ?: "auto"
+        set(v) = prefs.edit().putString("radio_station", v).apply()
+
     var showWeather: Boolean
         get() = prefs.getBoolean("show_weather", true)
         set(v) = prefs.edit().putBoolean("show_weather", v).apply()

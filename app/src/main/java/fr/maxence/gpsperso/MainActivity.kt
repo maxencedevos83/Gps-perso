@@ -2233,6 +2233,7 @@ class MainActivity : Activity(), Nav.Listener {
             .sectionTitle("Carte")
             .item("🅿️", "Ma voiture", parkingSummary(), "#E8F0FE") { showParking() }
             .item("🚦", "Trafic en temps réel", trafficState, "#E6F4EA") { toggleTraffic() }
+            .item("🛣️", "Info trafic autoroute et radio 107.7", if (Radio.playing) "📻 En écoute · ${Radio.current?.name}" else "Point trafic des 60 km à venir", "#E8F0FE") { showHighway() }
             .item("📥", "Cartes hors ligne", "Pour rouler sans réseau", "#E6F4EA") { showOfflineMaps() }
             .item("🆕", "Nouveautés radars", lufopStore.lastImport?.let { "Base du $it" } ?: "Aucune base importée", "#F3E8FD") { showLufopNews() }
             .item("⚙️", "Réglages", null, "#F1F3F4") { showSettings() }
@@ -2348,6 +2349,7 @@ class MainActivity : Activity(), Nav.Listener {
     private fun showVoiceSettings() {
         val sheet = Sheet(this).title("🗣️  Voix et annonces", voiceSummary())
         sheet.item("🔊", "Annonces", Voice.modes.first { it.first == settings.voiceMode }.second, "#E8F0FE") { showMuteMenu() }
+        sheet.item("🛣️", "Autoroute : info trafic et radio 107.7", highwaySummary(), "#E8F0FE") { showHighway() }
         sheet.sectionTitle("Quelle voix ?")
         val eleven = settings.voiceSource == "eleven" && settings.hasEleven && settings.elevenVoice.isNotBlank()
         val google = !eleven && settings.voiceSource == "google" && settings.hasGoogle
@@ -2390,6 +2392,65 @@ class MainActivity : Activity(), Nav.Listener {
             s2.show()
         }
         sheet.primary("▶  Écouter un essai") { Voice.preview(); showVoiceSettings() }
+        sheet.show()
+    }
+
+    // ---------- Autoroute : point trafic et radio 107.7 ----------
+
+    private fun highwaySummary(): String = listOf(
+        if (settings.highwayInfo) "Point trafic parlé" else "Point trafic coupé",
+        if (settings.radioMode == "auto") "radio auto sur autoroute" else "radio au bouton",
+    ).joinToString(" · ")
+
+    private fun showHighway() {
+        val loc = lastLocation ?: Nav.lastLocation
+        val lines = Highway.lines(loc)
+        val sheet = Sheet(this).title("🛣️  Info trafic autoroute",
+            if (Highway.onMotorway) "Vous roulez sur autoroute" else if (navigating) "Sur votre trajet" else "Devant vous, d'après votre cap")
+        if (lines.isEmpty()) sheet.text("Rien à signaler sur les 60 prochains kilomètres (accidents, bouchons, fermetures, dangers).")
+        else sheet.text(lines.joinToString("\n"))
+        sheet.text(
+            "Sources : Bison Futé (gratuit)" + (if (trafficOnSources()) ", TomTom/HERE" else " · ajoutez une clé TomTom ou HERE pour les bouchons en temps réel") + ".",
+            "#5F6368", 13f,
+        )
+        sheet.item("🔊", "Écouter le point trafic", null, "#E6F4EA") { Highway.bulletin(manual = true) }
+        sheet.item("📻", if (Radio.playing) "Arrêter la radio" else "Écouter la radio 107.7",
+            if (Radio.playing) Radio.current?.name else (if (settings.radioStation == "auto") "Station de la région : " + (loc?.let { Radio.stationFor(it.latitude, it.longitude).name } ?: "selon la position") else Radio.stations.firstOrNull { it.id == settings.radioStation }?.name),
+            "#FEF7E0") { Radio.toggle() }
+        sheet.sectionTitle("Réglages")
+        sheet.item(if (settings.highwayInfo) "✓" else "✗", "Point trafic parlé sur autoroute",
+            if (settings.highwayInfo) "À l'entrée, toutes les 20 min et à chaque nouvel accident ou bouchon" else "Coupé · toucher pour l'activer", "#F1F3F4") {
+            settings.highwayInfo = !settings.highwayInfo
+            showHighway()
+        }
+        sheet.item(if (settings.radioMode == "auto") "✓" else "📻", "Radio 107.7 automatique sur autoroute",
+            if (settings.radioMode == "auto") "Elle démarre sur l'autoroute et s'arrête à la sortie" else "Non · seulement avec le bouton", "#F1F3F4") {
+            settings.radioMode = if (settings.radioMode == "auto") "manuel" else "auto"
+            if (settings.radioMode == "auto" && Highway.onMotorway && !Radio.playing) Radio.onMotorwayChanged(true)
+            showHighway()
+        }
+        sheet.item("📡", "Station", if (settings.radioStation == "auto") "Automatique selon la région" else Radio.stations.firstOrNull { it.id == settings.radioStation }?.name, "#F1F3F4") {
+            showRadioStations()
+        }
+        sheet.show()
+    }
+
+    private fun trafficOnSources() = settings.trafficOn && (settings.hasTomTom || settings.hasHere)
+
+    private fun showRadioStations() {
+        val sheet = Sheet(this).title("📡  Station 107.7")
+        sheet.item(if (settings.radioStation == "auto") "✓" else "🧭", "Automatique selon la région", "Change de station en roulant", "#E8F0FE") {
+            settings.radioStation = "auto"
+            Radio.maybeSwitchRegion()
+            showHighway()
+        }
+        Radio.stations.forEach { st ->
+            sheet.item(if (settings.radioStation == st.id) "✓" else "📻", st.name, null, "#F1F3F4") {
+                settings.radioStation = st.id
+                if (Radio.playing) Radio.start(st)
+                showHighway()
+            }
+        }
         sheet.show()
     }
 
@@ -2534,7 +2595,8 @@ class MainActivity : Activity(), Nav.Listener {
         Sheet(this).title("❓  Aide et nouveautés", "GPS Perso · version ${BuildConfig.VERSION_NAME}")
             .sectionTitle("Nouveautés")
             .text(
-                "🛠️ Android Auto : correction du plantage au choix d'une adresse (écran de choix du trajet).\n" +
+                "🛣️ Info trafic autoroute façon 107.7 : sur autoroute, le GPS annonce les accidents, bouchons, fermetures et dangers des 60 km à venir (à l'entrée, toutes les 20 min et dès qu'un nouvel événement apparaît). Et la vraie radio 107.7 en direct (VINCI Autoroutes, Sanef, Autoroute Info), au bouton ou automatiquement sur autoroute : menu ☰ › Info trafic autoroute, ou Réglages sur Android Auto.\n" +
+                    "🛠️ Android Auto : correction du plantage au choix d'une adresse (écran de choix du trajet).\n" +
                     "🚘 Android Auto comme sur le téléphone : vue plus large (Réglages › Distance de vue), voiture sous la carte de direction, fenêtre d'alerte radar / zone de danger avec ta vitesse, schéma du rond-point ou de la sortie, choix entre plusieurs trajets avant le départ, et bouton Réglages (voix ElevenLabs, annonces, péages, zones de danger, taille). Sourdine en un geste avec le haut-parleur à droite.\n" +
                     "🚘 Android Auto : voiture, vitesse, limitation, alertes et tracé plus gros (taille réglable dans Affichage de la carte › Taille sur Android Auto).\n" +
                     "🛠️ Correction d'un plantage au passage jour/nuit de la carte (enseignes McDo/BK).\n" +

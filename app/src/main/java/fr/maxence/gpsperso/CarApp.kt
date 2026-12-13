@@ -677,6 +677,9 @@ class SettingsScreen(carContext: CarContext) : Screen(carContext) {
     override fun onGetTemplate(): Template {
         val s = Nav.settings
         val list = ItemList.Builder()
+        list.addItem(row("🛣️  Info trafic et radio 107.7", if (Radio.playing) "📻 En écoute" else "Point trafic autoroute") {
+            screenManager.push(HighwayScreen(carContext))
+        })
         list.addItem(row("🔊  Annonces vocales", Voice.modes.firstOrNull { it.first == s.voiceMode }?.second) {
             screenManager.push(SoundScreen(carContext))
         })
@@ -711,6 +714,41 @@ class SettingsScreen(carContext: CarContext) : Screen(carContext) {
         val r = Row.Builder().setTitle(title).setBrowsable(true).setOnClickListener { onClick() }
         if (!text.isNullOrBlank()) r.addText(text)
         return r.build()
+    }
+}
+
+/** Autoroute : point trafic des 60 km à venir et radio 107.7 en direct. */
+class HighwayScreen(carContext: CarContext) : Screen(carContext) {
+    init {
+        Radio.listener = { invalidate() }
+        lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onDestroy(owner: LifecycleOwner) { Radio.listener = null }
+        })
+    }
+
+    override fun onGetTemplate(): Template {
+        val s = Nav.settings
+        val list = ItemList.Builder()
+        list.addItem(Row.Builder().setTitle("🔊  Écouter le point trafic").setOnClickListener { Highway.bulletin(manual = true) }.build())
+        val station = Radio.current?.name ?: if (s.radioStation == "auto") Nav.lastLocation?.let { Radio.stationFor(it.latitude, it.longitude).name } ?: "Station de la région"
+            else Radio.stations.firstOrNull { it.id == s.radioStation }?.name ?: ""
+        list.addItem(Row.Builder().setTitle(if (Radio.playing) "⏹  Arrêter la radio 107.7" else "📻  Écouter la radio 107.7").addText(station)
+            .setOnClickListener { Radio.toggle(); invalidate() }.build())
+        list.addItem(Row.Builder().setTitle("Radio automatique sur autoroute").setToggle(Toggle.Builder { checked ->
+            s.radioMode = if (checked) "auto" else "manuel"
+            if (checked && Highway.onMotorway && !Radio.playing) Radio.onMotorwayChanged(true)
+            invalidate()
+        }.setChecked(s.radioMode == "auto").build()).build())
+        list.addItem(Row.Builder().setTitle("Point trafic parlé sur autoroute").setToggle(Toggle.Builder { checked ->
+            s.highwayInfo = checked
+            invalidate()
+        }.setChecked(s.highwayInfo).build()).build())
+        val lines = Highway.lines(Nav.lastLocation)
+        val room = (CarUi.listLimit(carContext) - 4).coerceAtLeast(1)
+        if (lines.isEmpty()) list.addItem(Row.Builder().setTitle("Rien à signaler sur 60 km").build())
+        else lines.take(room).forEach { list.addItem(Row.Builder().setTitle(it.take(90)).build()) }
+        @Suppress("DEPRECATION")
+        return ListTemplate.Builder().setTitle("Info trafic autoroute").setHeaderAction(Action.BACK).setSingleList(list.build()).build()
     }
 }
 
