@@ -53,6 +53,11 @@ jobs:
             valhalla_build_config --mjolnir-tile-dir /data/tiles --mjolnir-tile-extract /data/valhalla.tar \
               --mjolnir-admin /data/admin.sqlite \
               --mjolnir-concurrency $(nproc) > /data/valhalla.json
+            # Voiture seulement : sans les données vélo / piéton / allées privées, le graphe est bien plus léger
+            python3 -c "
+          import json; p = \"/data/valhalla.json\"; c = json.load(open(p)); m = c[\"mjolnir\"]
+          m[\"include_bicycle\"] = False; m[\"include_pedestrian\"] = False; m[\"include_driveways\"] = False
+          json.dump(c, open(p, \"w\"), indent=1)"
             valhalla_build_admins -c /data/valhalla.json /data/fr-es.osm.pbf
             valhalla_build_tiles -c /data/valhalla.json /data/fr-es.osm.pbf
             rm -f /data/fr-es.osm.pbf
