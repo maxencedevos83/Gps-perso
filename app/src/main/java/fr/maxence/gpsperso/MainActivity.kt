@@ -2601,7 +2601,7 @@ class MainActivity : Activity(), Nav.Listener {
         Sheet(this).title("❓  Aide et nouveautés", "GPS Perso · version ${BuildConfig.VERSION_NAME}")
             .sectionTitle("Nouveautés")
             .text(
-                "🚗 Android Auto : la voiture est placée au-dessus de l'encart du temps restant (elle était cachée dessous), le schéma du rond-point n'est plus masqué par son nom, un bouton ⚠ Signaler est toujours visible au-dessus de la vitesse, et la vitesse et la limitation sont réunies dans une seule pastille (rouge en cas d'excès).\n" +
+                "🚗 Android Auto : la voiture est au milieu de l'écran (elle était cachée sous l'encart du temps restant), le schéma du rond-point n'est plus masqué par son nom, un bouton ⚠ Signaler est toujours visible au-dessus de la vitesse, et la vitesse et la limitation sont réunies dans une seule pastille (rouge en cas d'excès).\n" +
                     "📦 Rouler sans réseau en France et en Espagne (Cartes hors ligne › Télécharger toute la carte) : la carte s'affiche partout et les trajets se calculent sur le téléphone, recalcul compris, sur le téléphone comme sur Android Auto.\n" +
                     "🛣️ Info trafic autoroute façon 107.7 : sur autoroute, le GPS annonce les accidents, bouchons, fermetures et dangers des 60 km à venir (à l'entrée, toutes les 20 min et dès qu'un nouvel événement apparaît). Et la vraie radio 107.7 en direct (VINCI Autoroutes, Sanef, Autoroute Info), au bouton ou automatiquement sur autoroute : menu ☰ › Info trafic autoroute, ou Réglages sur Android Auto.\n" +
                     "🛠️ Android Auto : correction du plantage au choix d'une adresse (écran de choix du trajet).\n" +

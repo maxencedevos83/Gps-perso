@@ -446,7 +446,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
      * Pastilles dans la zone laissée libre par Android Auto (à droite des cartes de guidage) :
      * fenêtres d'alerte et schéma du rond-point en haut à droite, pastille vitesse + limitation en bas
      * à droite avec le bouton Signaler au-dessus, ville en bas à gauche de la zone libre.
-     * La voiture est sous la carte de direction, au-dessus de l'encart du temps restant.
+     * La voiture est au milieu de l'écran.
      */
     private fun layoutOverlays() {
         val margin = dp(12)
@@ -686,20 +686,13 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         if (!following || !locationReady || Nav.lastLocation == null) return
         val lc = m.locationComponent
         val nav = Nav.navigating
-        // En guidage, la voiture est placée sous la carte de direction (et non au bord de la
-        // zone libre, où elle finissait coupée), entre cette carte et l'encart du temps restant.
+        // En guidage, la voiture est au milieu de l'écran (horizontalement), un peu sous la
+        // mi-hauteur pour voir la route devant : entre les cartes de gauche et les pastilles de droite.
         val fx: Double
         val fy: Double
         if (nav) {
-            val cardsLeft = visible.left > width * 0.15
-            val cardsRight = width - visible.right > width * 0.15
-            fx = when {
-                cardsLeft -> (visible.left / 2.0).coerceIn(width * 0.2, width * 0.5)
-                cardsRight -> ((visible.right + width) / 2.0).coerceIn(width * 0.5, width * 0.8)
-                else -> width / 2.0
-            }
-            // Au-dessus de l'encart « temps restant » d'Android Auto (bas gauche), qui la cachait à 78 %
-            fy = height * (if (cardsLeft || cardsRight) 0.64 else 0.72)
+            fx = width / 2.0
+            fy = height * 0.68
         } else {
             fx = visible.exactCenterX().toDouble()
             fy = visible.exactCenterY().toDouble()
