@@ -1,0 +1,85 @@
+name: Fabriquer la carte France + Espagne
+
+# Lancé à la main (onglet Actions), ou quand ce fichier ou le script de styles change : fabrique la carte complète hors ligne à partir d'OpenStreetMap
+# et la publie dans la release « carte-fr-es », d'où l'appli la télécharge.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/carte.yml
+      - .github/scripts/carte_style.py
+
+permissions:
+  contents: write
+
+jobs:
+  carte:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v5
+      - name: Libérer de la place sur le disque
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune --all --force || true
+          df -h /
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Télécharger OpenStreetMap (France, Espagne, Andorre, Monaco)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
+          mkdir -p data
+          for p in france spain andorra monaco; do
+            curl -sSL --retry 5 -o data/$p.osm.pbf https://download.geofabrik.de/europe/$p-latest.osm.pbf
+          done
+          ls -lh data
+          osmium merge data/france.osm.pbf data/spain.osm.pbf data/andorra.osm.pbf data/monaco.osm.pbf -o data/fr-es.osm.pbf
+          rm data/france.osm.pbf data/spain.osm.pbf data/andorra.osm.pbf data/monaco.osm.pbf
+          ls -lh data; df -h /
+      - name: Fabriquer les tuiles (Planetiler, zoom 0 à 14)
+        run: |
+          curl -sSL --retry 5 -o planetiler.jar https://github.com/onthegomap/planetiler/releases/latest/download/planetiler.jar
+          java -Xmx12g -jar planetiler.jar \
+            --osm-path=data/fr-es.osm.pbf \
+            --download \
+            --bounds=-18.4,27.5,9.7,51.2 \
+            --output=fr-es.pmtiles \
+            --nodemap-type=sparsearray --storage=mmap
+          rm -rf data
+          ls -lh fr-es.pmtiles; df -h /
+      - name: Styles, polices et icônes
+        run: |
+          python3 .github/scripts/carte_style.py extras
+          (cd extras && zip -qr ../carte-extras.zip .)
+          ls -lh carte-extras.zip
+      - name: Découper en morceaux (GitHub limite à 2 Go par fichier)
+        run: |
+          split -b 1900M -d -a 2 fr-es.pmtiles fr-es.pmtiles.part
+          rm fr-es.pmtiles
+          python3 - <<'PY'
+          import os, json, glob, time
+          parts = sorted(glob.glob("fr-es.pmtiles.part*"))
+          m = {
+            "date": time.strftime("%Y-%m-%d"),
+            "total": sum(os.path.getsize(p) for p in parts),
+            "parts": [{"name": p, "size": os.path.getsize(p)} for p in parts],
+            "extras": {"name": "carte-extras.zip", "size": os.path.getsize("carte-extras.zip")},
+          }
+          json.dump(m, open("carte.json", "w"), indent=1)
+          print(json.dumps(m, indent=1))
+          PY
+      - name: Publier
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: carte-fr-es
+          name: Carte complète France + Espagne
+          body: |
+            Carte hors ligne (OpenStreetMap, zoom 0 à 14) téléchargée par l'appli depuis Cartes hors ligne.
+            Ne pas télécharger à la main : l'appli assemble les morceaux toute seule.
+          make_latest: false
+          files: |
+            carte.json
+            carte-extras.zip
+            fr-es.pmtiles.part*

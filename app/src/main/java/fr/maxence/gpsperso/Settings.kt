@@ -216,6 +216,16 @@ class Settings(context: Context) {
 
     val hasHome: Boolean get() = !homeLat.isNaN() && !homeLon.isNaN()
     val hasLufop: Boolean get() = lufopKey.isNotBlank()
+    /** Afficher la carte complète France + Espagne quand elle est installée (sinon tuiles en ligne). */
+    var useFullMap: Boolean
+        get() = prefs.getBoolean("use_full_map", true)
+        set(v) = prefs.edit().putBoolean("use_full_map", v).apply()
+
+    /** Télécharger la carte complète aussi en données mobiles (sinon Wi-Fi seulement). */
+    var fullMapAllowMobile: Boolean
+        get() = prefs.getBoolean("full_map_mobile", false)
+        set(v) = prefs.edit().putBoolean("full_map_mobile", v).apply()
+
     val hasGoogle: Boolean get() = googleKey.isNotBlank()
     val hasEleven: Boolean get() = elevenKey.isNotBlank()
 
