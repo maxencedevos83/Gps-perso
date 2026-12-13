@@ -316,8 +316,28 @@ class NavScreen(carContext: CarContext, private val carMap: CarMap) : Screen(car
         }
     }
 
+    /** Recalcul hors itinéraire : fenêtre « Faites demi-tour » ou « Nouvel itinéraire · +5 min ». */
+    override fun onReroute(info: Nav.RerouteInfo) {
+        invalidate()
+        if (carContext.carAppApiLevel < CarAppApiLevels.LEVEL_5) {
+            CarToast.makeText(carContext, info.text, CarToast.LENGTH_LONG).show()
+            return
+        }
+        safe {
+            val app = carContext.getCarService(AppManager::class.java)
+            val subtitle = if (info.uTurn) "Vous gagnez ${Geo.formatDuration(info.gainSeconds)} par rapport à continuer"
+                else "Le trajet s'est allongé après la sortie de l'itinéraire"
+            val popup = androidx.car.app.model.Alert.Builder(REROUTE_ALERT, CarText.create(info.text), if (info.uTurn) 12_000 else 8_000)
+                .setSubtitle(CarText.create(subtitle))
+                .addAction(Action.Builder().setTitle("OK").setOnClickListener { safe { app.dismissAlert(REROUTE_ALERT) } }.build())
+                .build()
+            app.showAlert(popup)
+        }
+    }
+
     private companion object {
         const val DANGER_ALERT = 1
+        const val REROUTE_ALERT = 2
     }
 
     override fun onGetTemplate(): Template {

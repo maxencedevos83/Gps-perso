@@ -1123,6 +1123,18 @@ class MainActivity : Activity(), Nav.Listener {
 
     override fun onMessage(text: String) = toast(text)
 
+    private val hideRerouteBanner = Runnable { findViewById<TextView>(R.id.rerouteBanner).visibility = View.GONE }
+
+    /** Recalcul hors itinéraire : bandeau « Faites demi-tour » ou « Nouvel itinéraire · +5 min ». */
+    override fun onReroute(info: Nav.RerouteInfo) {
+        val v = findViewById<TextView>(R.id.rerouteBanner)
+        v.text = info.text
+        v.background.mutate().setTint(Color.parseColor(if (info.uTurn) "#D93025" else "#E37400"))
+        v.visibility = View.VISIBLE
+        v.removeCallbacks(hideRerouteBanner)
+        v.postDelayed(hideRerouteBanner, if (info.uTurn) 15_000L else 10_000L)
+    }
+
     override fun onAltitude(meters: Int?) {
         val v = findViewById<TextView>(R.id.altitudeText)
         if (meters == null) v.visibility = View.GONE else {
@@ -1348,7 +1360,8 @@ class MainActivity : Activity(), Nav.Listener {
         p.maneuver?.let { man ->
             val dist = p.maneuverDistance
             maneuverArrow.text = man.arrow
-            maneuverDistance.text = Geo.formatDistance(dist)
+            // Demi-tour conseillé : pas de distance, c'est « dès que possible ».
+            maneuverDistance.text = if (Nav.uTurnPending && man.type == 13) "Demi-tour" else Geo.formatDistance(dist)
             maneuverText.text = man.instruction
             // Couleur des panneaux français : bleu autoroute, vert route nationale
             val color = Color.parseColor(man.signColor ?: "#0F7B4B")
@@ -2534,7 +2547,8 @@ class MainActivity : Activity(), Nav.Listener {
         Sheet(this).title("❓  Aide et nouveautés", "GPS Perso · version ${BuildConfig.VERSION_NAME}")
             .sectionTitle("Nouveautés")
             .text(
-                "🛠️ Android Auto : correction du plantage au choix d'une adresse (écran de choix du trajet).\n" +
+                "↶ Erreur de route : si faire demi-tour est plus rapide que continuer, l'appli dit « Faites demi-tour dès que possible » (bandeau rouge, téléphone et Android Auto). Si le nouvel itinéraire rallonge le trajet, elle annonce combien de minutes en plus (bandeau orange).\n" +
+                    "🛠️ Android Auto : correction du plantage au choix d'une adresse (écran de choix du trajet).\n" +
                     "🚘 Android Auto comme sur le téléphone : vue plus large (Réglages › Distance de vue), voiture sous la carte de direction, fenêtre d'alerte radar / zone de danger avec ta vitesse, schéma du rond-point ou de la sortie, choix entre plusieurs trajets avant le départ, et bouton Réglages (voix ElevenLabs, annonces, péages, zones de danger, taille). Sourdine en un geste avec le haut-parleur à droite.\n" +
                     "🚘 Android Auto : voiture, vitesse, limitation, alertes et tracé plus gros (taille réglable dans Affichage de la carte › Taille sur Android Auto).\n" +
                     "🛠️ Correction d'un plantage au passage jour/nuit de la carte (enseignes McDo/BK).\n" +
