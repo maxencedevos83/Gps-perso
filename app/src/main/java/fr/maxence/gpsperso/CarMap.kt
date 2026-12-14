@@ -169,6 +169,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
             val local = FullMap.styleJson(carContext, carContext.isDarkMode)
             m.setStyle(if (local != null) Style.Builder().fromJson(local) else Style.Builder().fromUri(url)) { s ->
                 style = s
+                Buildings.apply(s, Nav.settings.map3d)
                 setupLayers(s)
                 enableLocation(s)
                 drawRoute()
@@ -177,6 +178,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
             }
         }
         Nav.addListener(this)
+        Buildings.addListener(on3dChanged)
         Nav.lastLocation?.let { updateSpeed(it) }
         onSpeedLimit(Nav.speedLimit)
         onCity(Nav.city)
@@ -235,6 +237,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
 
     fun release() {
         Nav.removeListener(this)
+        Buildings.removeListener(on3dChanged)
         mapView?.let {
             it.onPause()
             it.onStop()
@@ -260,6 +263,12 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
 
     private var autoZoom = 0.0
     private var autoTilt = 45.0
+
+    /** Bascule 3D/2D (téléphone ou voiture) : bâtiments et inclinaison de la caméra. */
+    private val on3dChanged: () -> Unit = {
+        style?.let { Buildings.apply(it, Nav.settings.map3d) }
+        applyCamera(animate = true)
+    }
     private var autoZoomAt = 0L
 
     /** Zoom automatique pendant le guidage (vitesse et prochaine sortie). */
@@ -270,7 +279,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         if (now - autoZoomAt < 3000) return
         val dist = Nav.lastProgress?.maneuverDistance ?: Double.MAX_VALUE
         // Vue de dessus dans les derniers mètres avant l'intersection
-        val tilt = Geo.autoTilt(dist).coerceAtMost(45.0)
+        val tilt = Buildings.tilt(Geo.autoTilt(dist).coerceAtMost(45.0), Nav.settings.map3d)
         if (tilt != autoTilt) {
             autoTilt = tilt
             m.locationComponent.tiltWhileTracking(tilt, 1200)
@@ -722,7 +731,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         val speed = Nav.lastLocation?.takeIf { it.hasSpeed() }?.speed ?: 0f
         autoZoom = targetZoom(speed)
         lc.zoomWhileTracking(if (nav) autoZoom else 15.0, duration)
-        autoTilt = if (nav) 45.0 else 0.0
+        autoTilt = if (nav) Buildings.tilt(45.0, Nav.settings.map3d) else 0.0
         lc.tiltWhileTracking(autoTilt, duration)
     }
 

@@ -139,6 +139,7 @@ class MainActivity : Activity(), Nav.Listener {
         setContentView(R.layout.activity_main)
         Nav.init(this)
         Nav.addListener(this)
+        Buildings.addListener(on3dChanged)
         FullMap.onReady = {
             toast("Carte France + Espagne installée")
             if (map != null) loadStyle(darkStyle ?: wantDark())
@@ -166,6 +167,7 @@ class MainActivity : Activity(), Nav.Listener {
             map = m
             m.uiSettings.isCompassEnabled = true
             m.uiSettings.isLogoEnabled = false
+            m.uiSettings.isTiltGesturesEnabled = settings.map3d
             applyMapMargins()
             loadStyle(wantDark())
             m.addOnMapLongClickListener { latLng ->
@@ -238,6 +240,10 @@ class MainActivity : Activity(), Nav.Listener {
         findViewById<View>(R.id.btnRecents).setOnClickListener { showRecents() }
         findViewById<View>(R.id.btnMute).setOnClickListener { showMuteMenu() }
         updateMuteButton()
+        findViewById<View>(R.id.btn3d).setOnClickListener {
+            toast(if (Buildings.toggle(settings)) "Vue 3D" else "Vue 2D (à plat)")
+        }
+        update3dButton()
         findViewById<View>(R.id.btnStart).setOnClickListener { startNavigation() }
         routeSummary.setOnClickListener { if (Nav.routeOptions.size > 1) showRouteChoice() }
         routeDetails.setOnClickListener { if (Nav.routeOptions.size > 1) showRouteChoice() }
@@ -336,6 +342,7 @@ class MainActivity : Activity(), Nav.Listener {
         val builder = if (local != null) Style.Builder().fromJson(local) else Style.Builder().fromUri(if (dark) STYLE_DARK else STYLE_URL)
         m.setStyle(builder) { s ->
             style = s
+            Buildings.apply(s, settings.map3d)
             setupLayers(s)
             updateTrafficLayer()
             enableLocation()
@@ -959,7 +966,7 @@ class MainActivity : Activity(), Nav.Listener {
         guidanceTopPadding = -1.0
         updateGuidancePadding(600)
         autoZoomValue = 0.0
-        autoTiltValue = 0.0
+        autoTiltValue = -1.0
         applyAutoZoom(force = true)
     }
 
@@ -993,7 +1000,7 @@ class MainActivity : Activity(), Nav.Listener {
         if (!force && now - autoZoomAt < every) return
         val speed = lastLocation?.takeIf { it.hasSpeed() }?.speed ?: 0f
         val target = Geo.autoZoom(speed, dist, settings.guidanceZoomBias)
-        val tilt = Geo.autoTilt(dist)
+        val tilt = Buildings.tilt(Geo.autoTilt(dist), settings.map3d)
         if (tilt != autoTiltValue) {
             autoTiltValue = tilt
             m.locationComponent.tiltWhileTracking(tilt, 1200)
@@ -2345,6 +2352,29 @@ class MainActivity : Activity(), Nav.Listener {
     }
 
     /** Réglages : quelques rubriques, chacune ouvre son propre panneau. */
+    // ---------- Vue 3D / 2D ----------
+
+    /** Bascule 3D/2D (bouton du téléphone ou d'Android Auto) : bâtiments, inclinaison et bouton. */
+    private val on3dChanged: () -> Unit = {
+        val threeD = settings.map3d
+        update3dButton()
+        style?.let { Buildings.apply(it, threeD) }
+        map?.let { m ->
+            m.uiSettings.isTiltGesturesEnabled = threeD
+            if (navigating && locationReady && m.locationComponent.cameraMode == CameraMode.TRACKING_GPS) {
+                autoTiltValue = -1.0
+                applyAutoZoom(force = true)
+            } else if (!threeD && m.cameraPosition.tilt > 0.0) {
+                if (locationReady && m.locationComponent.cameraMode != CameraMode.NONE) m.locationComponent.tiltWhileTracking(0.0, 600)
+                else m.animateCamera(CameraUpdateFactory.tiltTo(0.0), 600)
+            }
+        }
+    }
+
+    private fun update3dButton() {
+        findViewById<TextView>(R.id.btn3d).text = if (settings.map3d) "3D" else "2D"
+    }
+
     // ---------- Sourdine et voix ----------
 
     private fun updateMuteButton() {
@@ -2627,7 +2657,8 @@ class MainActivity : Activity(), Nav.Listener {
         Sheet(this).title("❓  Aide et nouveautés", "GPS Perso · version ${BuildConfig.VERSION_NAME}")
             .sectionTitle("Nouveautés")
             .text(
-                "🙋 Plus interactif : « Police toujours là ? » Oui / Non après un signalement dépassé ; trajet plus rapide proposé en cas de bouchon (Prendre / Ignorer, avec la clé TomTom) ; sur Android Auto, « Ok Google, va à … » lance le guidage dans l'appli.\n" +
+                "🏙️ Vue 3D ou 2D : bouton 3D/2D à droite de la carte (et dans Affichage de la carte ; sur Android Auto à côté du Menu pendant le guidage, ou dans Réglages). En 2D la carte reste à plat, sans bâtiments en relief. Les bâtiments 3D ne scintillent plus en roulant (ombrage fixe quand la carte tourne, bâtiments opaques).\n" +
+                    "🙋 Plus interactif : « Police toujours là ? » Oui / Non après un signalement dépassé ; trajet plus rapide proposé en cas de bouchon (Prendre / Ignorer, avec la clé TomTom) ; sur Android Auto, « Ok Google, va à … » lance le guidage dans l'appli.\n" +
                     "🚗 Android Auto : la voiture est au milieu de l'écran (elle était cachée sous l'encart du temps restant), la carte de direction est plus courte (« 4e sortie · nom de la route ») et la vignette du rond-point plus petite, la ville s'affiche discrètement à gauche au-dessus du temps restant, les boutons sont regroupés dans un seul bouton ☰ Menu (touchez l'écran pour le voir pendant le guidage), le schéma du rond-point n'est plus masqué par son nom, un bouton ⚠ Signaler est toujours visible au-dessus de la vitesse, et la vitesse et la limitation sont réunies dans une seule pastille (rouge en cas d'excès).\n" +
                     "📦 Rouler sans réseau en France et en Espagne (Cartes hors ligne › Télécharger toute la carte) : la carte s'affiche partout et les trajets se calculent sur le téléphone, recalcul compris, sur le téléphone comme sur Android Auto.\n" +
                     "🛣️ Info trafic autoroute façon 107.7 : sur autoroute, le GPS annonce les accidents, bouchons, fermetures et dangers des 60 km à venir (à l'entrée, toutes les 20 min et dès qu'un nouvel événement apparaît). Et la vraie radio 107.7 en direct (VINCI Autoroutes, Sanef, Autoroute Info), au bouton ou automatiquement sur autoroute : menu ☰ › Info trafic autoroute, ou Réglages sur Android Auto.\n" +
@@ -2816,6 +2847,16 @@ class MainActivity : Activity(), Nav.Listener {
         val bison = switchRow("Bison Futé (accidents, travaux, fermetures)", settings.showBisonFute)
         val weather = switchRow("Météo sur le trajet", settings.showWeather)
         sheet.view(traffic).view(bison).view(weather).view(chargers).view(brands)
+        sheet.sectionTitle("Vue de la carte")
+        listOf(
+            true to ("3D" to "Carte inclinée en guidage, bâtiments en relief"),
+            false to ("2D" to "Carte à plat, bâtiments dessinés au sol (aussi sur Android Auto)"),
+        ).forEach { (key, v) ->
+            sheet.item(if (key == settings.map3d) "✓" else "🏙️", v.first, v.second, "#E8F0FE") {
+                if (key != settings.map3d) Buildings.toggle(settings)
+                sheet.dismiss()
+            }
+        }
         sheet.sectionTitle("Zoom pendant le guidage")
         listOf(
             "tres_proche" to "Très proche",
@@ -3151,6 +3192,7 @@ class MainActivity : Activity(), Nav.Listener {
 
     override fun onDestroy() {
         Nav.removeListener(this)
+        Buildings.removeListener(on3dChanged)
         FullMap.onReady = null
         Voice.onCloudError = null
         Nav.detach(this)
