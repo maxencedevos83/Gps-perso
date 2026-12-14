@@ -567,7 +567,7 @@ class SearchScreen(carContext: CarContext) : Screen(carContext) {
             override fun onSearchSubmitted(searchText: String) = search(searchText)
         })
             .setHeaderAction(Action.BACK)
-            .setSearchHint("Adresse, lieu, ville…")
+            .setSearchHint("Adresse, société, lieu, ville…")
             .setShowKeyboardByDefault(results.isEmpty())
         if (loading) {
             b.setLoading(true)
