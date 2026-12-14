@@ -207,6 +207,20 @@
             </LinearLayout>
         </LinearLayout>
 
+        <!-- Recalcul : demi-tour conseillé ou trajet rallongé (quelques secondes) -->
+        <TextView
+            android:id="@+id/rerouteBanner"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_alert"
+            android:elevation="4dp"
+            android:padding="12dp"
+            android:textColor="#FFFFFF"
+            android:textSize="17sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
         <TextView
             android:id="@+id/maneuverThen"
             android:layout_width="wrap_content"
@@ -513,6 +527,19 @@
                     android:gravity="center"
                     android:text="🕘"
                     android:textSize="22sp" />
+
+                <TextView
+                    android:id="@+id/btn3d"
+                    android:layout_width="52dp"
+                    android:layout_height="52dp"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_round"
+                    android:elevation="4dp"
+                    android:gravity="center"
+                    android:text="3D"
+                    android:textColor="#1A73E8"
+                    android:textSize="17sp"
+                    android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/btnMute"

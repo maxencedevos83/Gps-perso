@@ -139,6 +139,11 @@ class MainActivity : Activity(), Nav.Listener {
         setContentView(R.layout.activity_main)
         Nav.init(this)
         Nav.addListener(this)
+        Buildings.addListener(on3dChanged)
+        FullMap.onReady = {
+            toast("Carte France + Espagne installée")
+            if (map != null) loadStyle(darkStyle ?: wantDark())
+        }
         Voice.onCloudError = { msg ->
             val eleven = settings.voiceSource == "eleven"
             Sheet(this).title("Voix ${Voice.cloudName()} indisponible", "L'appli utilise la voix du téléphone en attendant")
@@ -162,6 +167,7 @@ class MainActivity : Activity(), Nav.Listener {
             map = m
             m.uiSettings.isCompassEnabled = true
             m.uiSettings.isLogoEnabled = false
+            m.uiSettings.isTiltGesturesEnabled = settings.map3d
             applyMapMargins()
             loadStyle(wantDark())
             m.addOnMapLongClickListener { latLng ->
@@ -234,6 +240,10 @@ class MainActivity : Activity(), Nav.Listener {
         findViewById<View>(R.id.btnRecents).setOnClickListener { showRecents() }
         findViewById<View>(R.id.btnMute).setOnClickListener { showMuteMenu() }
         updateMuteButton()
+        findViewById<View>(R.id.btn3d).setOnClickListener {
+            toast(if (Buildings.toggle(settings)) "Vue 3D" else "Vue 2D (à plat)")
+        }
+        update3dButton()
         findViewById<View>(R.id.btnStart).setOnClickListener { startNavigation() }
         routeSummary.setOnClickListener { if (Nav.routeOptions.size > 1) showRouteChoice() }
         routeDetails.setOnClickListener { if (Nav.routeOptions.size > 1) showRouteChoice() }
@@ -328,8 +338,11 @@ class MainActivity : Activity(), Nav.Listener {
         val m = map ?: return
         darkStyle = dark
         style = null
-        m.setStyle(Style.Builder().fromUri(if (dark) STYLE_DARK else STYLE_URL)) { s ->
+        val local = FullMap.styleJson(this, dark)
+        val builder = if (local != null) Style.Builder().fromJson(local) else Style.Builder().fromUri(if (dark) STYLE_DARK else STYLE_URL)
+        m.setStyle(builder) { s ->
             style = s
+            Buildings.apply(s, settings.map3d)
             setupLayers(s)
             updateTrafficLayer()
             enableLocation()
@@ -953,7 +966,7 @@ class MainActivity : Activity(), Nav.Listener {
         guidanceTopPadding = -1.0
         updateGuidancePadding(600)
         autoZoomValue = 0.0
-        autoTiltValue = 0.0
+        autoTiltValue = -1.0
         applyAutoZoom(force = true)
     }
 
@@ -987,7 +1000,7 @@ class MainActivity : Activity(), Nav.Listener {
         if (!force && now - autoZoomAt < every) return
         val speed = lastLocation?.takeIf { it.hasSpeed() }?.speed ?: 0f
         val target = Geo.autoZoom(speed, dist, settings.guidanceZoomBias)
-        val tilt = Geo.autoTilt(dist)
+        val tilt = Buildings.tilt(Geo.autoTilt(dist), settings.map3d)
         if (tilt != autoTiltValue) {
             autoTiltValue = tilt
             m.locationComponent.tiltWhileTracking(tilt, 1200)
@@ -1122,6 +1135,44 @@ class MainActivity : Activity(), Nav.Listener {
     override fun onAlertsChanged() = refreshAlertLayer()
 
     override fun onMessage(text: String) = toast(text)
+
+    private val hideRerouteBanner = Runnable { findViewById<TextView>(R.id.rerouteBanner).visibility = View.GONE }
+
+    /** Recalcul hors itinéraire : bandeau « Faites demi-tour » ou « Nouvel itinéraire · +5 min ». */
+    override fun onReroute(info: Nav.RerouteInfo) {
+        val v = findViewById<TextView>(R.id.rerouteBanner)
+        v.text = info.text
+        v.background.mutate().setTint(Color.parseColor(if (info.uTurn) "#D93025" else "#E37400"))
+        v.visibility = View.VISIBLE
+        v.removeCallbacks(hideRerouteBanner)
+        v.postDelayed(hideRerouteBanner, if (info.uTurn) 15_000L else 10_000L)
+    }
+
+    /** Petite question Oui/Non qui se ferme seule (la même s'affiche sur Android Auto). */
+    private fun quickAsk(title: String, message: String?, yes: String, no: String, onYes: () -> Unit, onNo: () -> Unit, onTimeout: () -> Unit = {}) {
+        if (isFinishing || isDestroyed) return
+        var answered = false
+        val d = android.app.AlertDialog.Builder(this)
+            .setTitle(title)
+            .apply { if (message != null) setMessage(message) }
+            .setPositiveButton(yes) { _, _ -> answered = true; onYes() }
+            .setNegativeButton(no) { _, _ -> answered = true; onNo() }
+            .show()
+        main.postDelayed({
+            if (!answered && d.isShowing) {
+                d.dismiss()
+                onTimeout()
+            }
+        }, 12_000)
+    }
+
+    override fun onAlertPassed(alert: Alert) =
+        quickAsk("${alert.type.label} toujours là ?", null, "Oui", "Non",
+            { Nav.confirmAlert(alert, true) }, { Nav.confirmAlert(alert, false) })
+
+    override fun onFasterRoute(r: Route, savedSeconds: Int) =
+        quickAsk("Trajet plus rapide : −${Geo.formatDuration(savedSeconds.toDouble())}", "Bouchon sur le trajet actuel.", "Prendre", "Ignorer",
+            { Nav.acceptFasterRoute() }, { Nav.declineFasterRoute() }, { Nav.declineFasterRoute() })
 
     override fun onAltitude(meters: Int?) {
         val v = findViewById<TextView>(R.id.altitudeText)
@@ -1350,7 +1401,8 @@ class MainActivity : Activity(), Nav.Listener {
         p.maneuver?.let { man ->
             val dist = p.maneuverDistance
             maneuverArrow.text = man.arrow
-            maneuverDistance.text = Geo.formatDistance(dist)
+            // Demi-tour conseillé : pas de distance, c'est « dès que possible ».
+            maneuverDistance.text = if (Nav.uTurnPending && man.type == 13) "Demi-tour" else Geo.formatDistance(dist)
             maneuverText.text = man.instruction
             // Couleur des panneaux français : bleu autoroute, vert route nationale
             val color = Color.parseColor(man.signColor ?: "#0F7B4B")
@@ -2242,6 +2294,7 @@ class MainActivity : Activity(), Nav.Listener {
             .sectionTitle("Carte")
             .item("🅿️", "Ma voiture", parkingSummary(), "#E8F0FE") { showParking() }
             .item("🚦", "Trafic en temps réel", trafficState, "#E6F4EA") { toggleTraffic() }
+            .item("🛣️", "Info trafic autoroute et radio 107.7", if (Radio.playing) "📻 En écoute · ${Radio.current?.name}" else "Point trafic des 60 km à venir", "#E8F0FE") { showHighway() }
             .item("📥", "Cartes hors ligne", "Pour rouler sans réseau", "#E6F4EA") { showOfflineMaps() }
             .item("🆕", "Nouveautés radars", lufopStore.lastImport?.let { "Base du $it" } ?: "Aucune base importée", "#F3E8FD") { showLufopNews() }
             .item("⚙️", "Réglages", null, "#F1F3F4") { showSettings() }
@@ -2321,6 +2374,29 @@ class MainActivity : Activity(), Nav.Listener {
     }
 
     /** Réglages : quelques rubriques, chacune ouvre son propre panneau. */
+    // ---------- Vue 3D / 2D ----------
+
+    /** Bascule 3D/2D (bouton du téléphone ou d'Android Auto) : bâtiments, inclinaison et bouton. */
+    private val on3dChanged: () -> Unit = {
+        val threeD = settings.map3d
+        update3dButton()
+        style?.let { Buildings.apply(it, threeD) }
+        map?.let { m ->
+            m.uiSettings.isTiltGesturesEnabled = threeD
+            if (navigating && locationReady && m.locationComponent.cameraMode == CameraMode.TRACKING_GPS) {
+                autoTiltValue = -1.0
+                applyAutoZoom(force = true)
+            } else if (!threeD && m.cameraPosition.tilt > 0.0) {
+                if (locationReady && m.locationComponent.cameraMode != CameraMode.NONE) m.locationComponent.tiltWhileTracking(0.0, 600)
+                else m.animateCamera(CameraUpdateFactory.tiltTo(0.0), 600)
+            }
+        }
+    }
+
+    private fun update3dButton() {
+        findViewById<TextView>(R.id.btn3d).text = if (settings.map3d) "3D" else "2D"
+    }
+
     // ---------- Sourdine et voix ----------
 
     private fun updateMuteButton() {
@@ -2357,6 +2433,7 @@ class MainActivity : Activity(), Nav.Listener {
     private fun showVoiceSettings() {
         val sheet = Sheet(this).title("🗣️  Voix et annonces", voiceSummary())
         sheet.item("🔊", "Annonces", Voice.modes.first { it.first == settings.voiceMode }.second, "#E8F0FE") { showMuteMenu() }
+        sheet.item("🛣️", "Autoroute : info trafic et radio 107.7", highwaySummary(), "#E8F0FE") { showHighway() }
         sheet.sectionTitle("Quelle voix ?")
         val eleven = settings.voiceSource == "eleven" && settings.hasEleven && settings.elevenVoice.isNotBlank()
         val google = !eleven && settings.voiceSource == "google" && settings.hasGoogle
@@ -2399,6 +2476,65 @@ class MainActivity : Activity(), Nav.Listener {
             s2.show()
         }
         sheet.primary("▶  Écouter un essai") { Voice.preview(); showVoiceSettings() }
+        sheet.show()
+    }
+
+    // ---------- Autoroute : point trafic et radio 107.7 ----------
+
+    private fun highwaySummary(): String = listOf(
+        if (settings.highwayInfo) "Point trafic parlé" else "Point trafic coupé",
+        if (settings.radioMode == "auto") "radio auto sur autoroute" else "radio au bouton",
+    ).joinToString(" · ")
+
+    private fun showHighway() {
+        val loc = lastLocation ?: Nav.lastLocation
+        val lines = Highway.lines(loc)
+        val sheet = Sheet(this).title("🛣️  Info trafic autoroute",
+            if (Highway.onMotorway) "Vous roulez sur autoroute" else if (navigating) "Sur votre trajet" else "Devant vous, d'après votre cap")
+        if (lines.isEmpty()) sheet.text("Rien à signaler sur les 60 prochains kilomètres (accidents, bouchons, fermetures, dangers).")
+        else sheet.text(lines.joinToString("\n"))
+        sheet.text(
+            "Sources : Bison Futé (gratuit)" + (if (trafficOnSources()) ", TomTom/HERE" else " · ajoutez une clé TomTom ou HERE pour les bouchons en temps réel") + ".",
+            "#5F6368", 13f,
+        )
+        sheet.item("🔊", "Écouter le point trafic", null, "#E6F4EA") { Highway.bulletin(manual = true) }
+        sheet.item("📻", if (Radio.playing) "Arrêter la radio" else "Écouter la radio 107.7",
+            if (Radio.playing) Radio.current?.name else (if (settings.radioStation == "auto") "Station de la région : " + (loc?.let { Radio.stationFor(it.latitude, it.longitude).name } ?: "selon la position") else Radio.stations.firstOrNull { it.id == settings.radioStation }?.name),
+            "#FEF7E0") { Radio.toggle() }
+        sheet.sectionTitle("Réglages")
+        sheet.item(if (settings.highwayInfo) "✓" else "✗", "Point trafic parlé sur autoroute",
+            if (settings.highwayInfo) "À l'entrée, toutes les 20 min et à chaque nouvel accident ou bouchon" else "Coupé · toucher pour l'activer", "#F1F3F4") {
+            settings.highwayInfo = !settings.highwayInfo
+            showHighway()
+        }
+        sheet.item(if (settings.radioMode == "auto") "✓" else "📻", "Radio 107.7 automatique sur autoroute",
+            if (settings.radioMode == "auto") "Elle démarre sur l'autoroute et s'arrête à la sortie" else "Non · seulement avec le bouton", "#F1F3F4") {
+            settings.radioMode = if (settings.radioMode == "auto") "manuel" else "auto"
+            if (settings.radioMode == "auto" && Highway.onMotorway && !Radio.playing) Radio.onMotorwayChanged(true)
+            showHighway()
+        }
+        sheet.item("📡", "Station", if (settings.radioStation == "auto") "Automatique selon la région" else Radio.stations.firstOrNull { it.id == settings.radioStation }?.name, "#F1F3F4") {
+            showRadioStations()
+        }
+        sheet.show()
+    }
+
+    private fun trafficOnSources() = settings.trafficOn && (settings.hasTomTom || settings.hasHere)
+
+    private fun showRadioStations() {
+        val sheet = Sheet(this).title("📡  Station 107.7")
+        sheet.item(if (settings.radioStation == "auto") "✓" else "🧭", "Automatique selon la région", "Change de station en roulant", "#E8F0FE") {
+            settings.radioStation = "auto"
+            Radio.maybeSwitchRegion()
+            showHighway()
+        }
+        Radio.stations.forEach { st ->
+            sheet.item(if (settings.radioStation == st.id) "✓" else "📻", st.name, null, "#F1F3F4") {
+                settings.radioStation = st.id
+                if (Radio.playing) Radio.start(st)
+                showHighway()
+            }
+        }
         sheet.show()
     }
 
@@ -2544,8 +2680,16 @@ class MainActivity : Activity(), Nav.Listener {
             .sectionTitle("Nouveautés")
             .text(
                 "💶 Péages : le prix de chaque gare est listé sous le trajet, annoncé à 1,5 km de la gare et rappelé au passage avec ce qui reste à payer (téléphone et Android Auto). Nécessite la clé HERE gratuite.\n" +
+                    "↶ Erreur de route : si faire demi-tour est plus rapide que continuer, l'appli dit « Faites demi-tour dès que possible » (bandeau rouge, téléphone et Android Auto). Si le nouvel itinéraire rallonge le trajet, elle annonce combien de minutes en plus (bandeau orange).\n" +
+                    "🏙️ Vue 3D ou 2D : bouton 3D/2D à droite de la carte (et dans Affichage de la carte ; sur Android Auto à côté du Menu pendant le guidage, ou dans Réglages). En 2D la carte reste à plat, sans bâtiments en relief. Les bâtiments 3D ne scintillent plus en roulant (ombrage fixe quand la carte tourne, bâtiments opaques).\n" +
+                    "🔎 Recherche : les numéros de rue sont pris en compte (Base Adresse Nationale, le guidage va devant le bon numéro, position estimée entre les voisins s'il manque), et on trouve les sociétés et commerces par leur nom (annuaire des entreprises, OpenStreetMap, et Google ou HERE si une clé est saisie). Pareil sur Android Auto, dans l'agenda et avec « Ok Google, va à … ».\n" +
+                    "🙋 Plus interactif : « Police toujours là ? » Oui / Non après un signalement dépassé ; trajet plus rapide proposé en cas de bouchon (Prendre / Ignorer, avec la clé TomTom) ; sur Android Auto, « Ok Google, va à … » lance le guidage dans l'appli.\n" +
+                    "🚗 Android Auto : la voiture est au milieu de l'écran (elle était cachée sous l'encart du temps restant), la carte de direction est plus courte (« 4e sortie · nom de la route ») et la vignette du rond-point plus petite, la ville s'affiche discrètement à gauche au-dessus du temps restant, les boutons sont regroupés dans un seul bouton ☰ Menu (touchez l'écran pour le voir pendant le guidage), le schéma du rond-point n'est plus masqué par son nom, un bouton ⚠ Signaler est toujours visible au-dessus de la vitesse, et la vitesse et la limitation sont réunies dans une seule pastille (rouge en cas d'excès).\n" +
+                    "📦 Rouler sans réseau en France et en Espagne (Cartes hors ligne › Télécharger toute la carte) : la carte s'affiche partout et les trajets se calculent sur le téléphone, recalcul compris, sur le téléphone comme sur Android Auto.\n" +
+                    "🛣️ Info trafic autoroute façon 107.7 : sur autoroute, le GPS annonce les accidents, bouchons, fermetures et dangers des 60 km à venir (à l'entrée, toutes les 20 min et dès qu'un nouvel événement apparaît). Et la vraie radio 107.7 en direct (VINCI Autoroutes, Sanef, Autoroute Info), au bouton ou automatiquement sur autoroute : menu ☰ › Info trafic autoroute, ou Réglages sur Android Auto.\n" +
                     "🛠️ Android Auto : correction du plantage au choix d'une adresse (écran de choix du trajet).\n" +
                     "🚘 Android Auto comme sur le téléphone : vue plus large (Réglages › Distance de vue), voiture sous la carte de direction, fenêtre d'alerte radar / zone de danger avec ta vitesse, schéma du rond-point ou de la sortie, choix entre plusieurs trajets avant le départ, et bouton Réglages (voix ElevenLabs, annonces, péages, zones de danger, taille). Sourdine en un geste avec le haut-parleur à droite.\n" +
+                    "🎙️ ElevenLabs : le message d'erreur indique maintenant le droit exact qui manque à la clé.\n" +
                     "🚘 Android Auto : voiture, vitesse, limitation, alertes et tracé plus gros (taille réglable dans Affichage de la carte › Taille sur Android Auto).\n" +
                     "🛠️ Correction d'un plantage au passage jour/nuit de la carte (enseignes McDo/BK).\n" +
                     "🚘 Android Auto : voiture à la bonne taille (elle était 3 fois trop petite), vitesse, limitation et alertes rangées à droite au lieu du milieu de l'écran, et voiture moins collée au bord droit.\n" +
@@ -2729,6 +2873,16 @@ class MainActivity : Activity(), Nav.Listener {
         val bison = switchRow("Bison Futé (accidents, travaux, fermetures)", settings.showBisonFute)
         val weather = switchRow("Météo sur le trajet", settings.showWeather)
         sheet.view(traffic).view(bison).view(weather).view(chargers).view(brands)
+        sheet.sectionTitle("Vue de la carte")
+        listOf(
+            true to ("3D" to "Carte inclinée en guidage, bâtiments en relief"),
+            false to ("2D" to "Carte à plat, bâtiments dessinés au sol (aussi sur Android Auto)"),
+        ).forEach { (key, v) ->
+            sheet.item(if (key == settings.map3d) "✓" else "🏙️", v.first, v.second, "#E8F0FE") {
+                if (key != settings.map3d) Buildings.toggle(settings)
+                sheet.dismiss()
+            }
+        }
         sheet.sectionTitle("Zoom pendant le guidage")
         listOf(
             "tres_proche" to "Très proche",
@@ -2917,8 +3071,10 @@ class MainActivity : Activity(), Nav.Listener {
 
     private fun showOfflineMaps() {
         val sheet = Sheet(this).title("📥  Cartes hors ligne", "Rues et noms de lieux gardés sur le téléphone")
-        sheet.text("Le calcul d'itinéraire, le trafic et la recherche demandent toujours du réseau ; la carte, elle, s'affiche sans.", "#5F6368", 13f)
-        sheet.sectionTitle("Télécharger")
+        sheet.text(if (FullMap.ROUTING.isInstalled(this)) "Sans réseau : carte et itinéraires fonctionnent ; le trafic, les alertes en direct et la recherche d'adresses attendent le réseau (favoris et récents restent utilisables)."
+            else "Le calcul d'itinéraire, le trafic et la recherche demandent du réseau, sauf avec la carte complète ci-dessous qui calcule aussi les trajets sur le téléphone.", "#5F6368", 13f)
+        addFullMapSection(sheet)
+        sheet.sectionTitle("Ou seulement une zone")
         lastLocation?.let { loc ->
             sheet.item("📍", "Autour de moi", "Rayon de 30 km · environ 30 à 80 Mo", "#E6F4EA") {
                 downloadOffline("Autour de ma position", listOf(Offline.boundsAround(loc.latitude, loc.longitude, 30.0)))
@@ -2951,6 +3107,56 @@ class MainActivity : Activity(), Nav.Listener {
                 })
             }
         }
+    }
+
+    /** Carte complète France + Espagne (un seul fichier de plusieurs Go, voir FullMap). */
+    private fun addFullMapSection(sheet: Sheet) {
+        sheet.sectionTitle("Carte complète France + Espagne")
+        when {
+            FullMap.running -> {
+                val pct = if (FullMap.totalBytes > 0) FullMap.doneBytes * 100 / FullMap.totalBytes else 0
+                sheet.text("⏳ ${FullMap.status.ifBlank { "Téléchargement" }} · $pct % (${FullMap.formatSize(FullMap.doneBytes)} sur ${FullMap.formatSize(FullMap.totalBytes)}). Il continue écran éteint ; suivez-le dans la notification.")
+                sheet.item("⏸️", "Mettre en pause", "Il reprendra là où il s'est arrêté", "#FEF7E0") { FullMap.stop() }
+            }
+            FullMap.installed(this) -> {
+                val date = FullMap.installedDate(this)?.let { " · données du $it" } ?: ""
+                val routing = if (FullMap.ROUTING.isInstalled(this)) "Les trajets se calculent aussi sans réseau (y compris le recalcul après une erreur de route)."
+                    else "Itinéraires hors ligne pas encore installés : touchez « Mettre à jour » pour les ajouter."
+                sheet.text("✅ Installée (${FullMap.formatSize(FullMap.installedBytes(this))}$date). La carte s'affiche partout en France et en Espagne sans réseau, sur le téléphone et Android Auto. $routing")
+                val on = settings.useFullMap
+                sheet.item(if (on) "🗺️" else "🌐", if (on) "Carte du téléphone utilisée" else "Carte en ligne utilisée", "Toucher pour passer à la carte ${if (on) "en ligne (plus récente)" else "du téléphone"}", "#E6F4EA") {
+                    settings.useFullMap = !on
+                    loadStyle(darkStyle ?: wantDark())
+                }
+                sheet.item("🔄", "Mettre à jour la carte", "Télécharge ce qui a changé ou manque (carte, itinéraires)", "#E8F0FE") {
+                    confirmFullMap(update = true)
+                }
+                sheet.item("🗑️", "Supprimer la carte complète", "Libère ${FullMap.formatSize(FullMap.installedBytes(this))}", "#FCE8E6") {
+                    Sheet(this).title("Supprimer la carte complète ?", "Carte et itinéraires hors ligne ; il faudra les retélécharger pour rouler sans réseau")
+                        .primary("Supprimer", "#D93025") { FullMap.delete(this); loadStyle(darkStyle ?: wantDark()); toast("Carte supprimée") }
+                        .secondary("Annuler") {}
+                        .show()
+                }
+            }
+            else -> {
+                val partial = FullMap.partialBytes(this)
+                if (FullMap.status.isNotBlank()) sheet.text("⚠️ ${FullMap.status}", "#B06000", 13f)
+                sheet.item("📦", if (partial > 0) "Reprendre le téléchargement" else "Télécharger toute la carte",
+                    if (partial > 0) "${FullMap.formatSize(partial)} déjà téléchargés" else "Carte + itinéraires · environ 6 à 9 Go · Wi-Fi conseillé", "#E6F4EA") {
+                    confirmFullMap(update = false)
+                }
+            }
+        }
+    }
+
+    private fun confirmFullMap(update: Boolean) {
+        val free = FullMap.dir(this).let { it.mkdirs(); it.usableSpace }
+        Sheet(this).title("📦  Carte France + Espagne", "Place libre sur le téléphone : ${FullMap.formatSize(free)}")
+            .text("Plusieurs Go à télécharger une seule fois. Le téléchargement continue écran éteint et reprend là où il s'est arrêté en cas de coupure." +
+                if (update) "\n\nL'ancienne carte reste utilisée jusqu'à la fin, puis elle est remplacée (il faut donc la place pour les deux le temps de la mise à jour)." else "")
+            .primary("Wi-Fi seulement") { FullMap.start(this, allowMobile = false); toast("Téléchargement lancé : suivez-le dans la notification") }
+            .secondary("Aussi en données mobiles") { FullMap.start(this, allowMobile = true); toast("Téléchargement lancé : suivez-le dans la notification") }
+            .show()
     }
 
     private fun downloadOffline(name: String, boxes: List<LatLngBounds>) {
@@ -3012,6 +3218,8 @@ class MainActivity : Activity(), Nav.Listener {
 
     override fun onDestroy() {
         Nav.removeListener(this)
+        Buildings.removeListener(on3dChanged)
+        FullMap.onReady = null
         Voice.onCloudError = null
         Nav.detach(this)
         io.shutdownNow()

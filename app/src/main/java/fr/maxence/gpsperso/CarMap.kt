@@ -62,8 +62,11 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         get() = loadedStyle?.takeIf { it.isFullyLoaded }
         set(value) { loadedStyle = value }
     private var locationReady = false
-    private var speedView: TextView? = null
-    private var limitView: TextView? = null
+    /** Vitesse actuelle et limitation réunies dans une seule pastille, en bas à droite. */
+    private var speedBadge: CarSpeedBadge? = null
+    /** Bouton « Signaler » (dangers) au-dessus de la vitesse, touché via onClick d'Android Auto. */
+    private var reportButton: TextView? = null
+    var onReport: (() -> Unit)? = null
     private var cityView: TextView? = null
     /** Colonne en haut à droite : schéma du rond-point / de la sortie, puis fenêtre d'alerte. */
     private var panels: LinearLayout? = null
@@ -116,44 +119,36 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         root.addView(mv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         buildPanels(ctx, root)
-        speedView = TextView(ctx).apply {
-            textSize = 22f * ui
+        speedBadge = CarSpeedBadge(ctx)
+        root.addView(speedBadge, FrameLayout.LayoutParams(ds(64), ds(64)))
+        reportButton = TextView(ctx).apply {
+            text = "⚠"
+            textSize = 26f * ui
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#202124"))
+            setTextColor(Color.WHITE)
             setTypeface(typeface, Typeface.BOLD)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.WHITE)
-                setStroke(ds(3), Color.parseColor("#DADCE0"))
+                setColor(Color.parseColor("#F29900"))
+                setStroke(ds(3), Color.WHITE)
             }
         }
-        root.addView(speedView, FrameLayout.LayoutParams(ds(64), ds(64)))
-        limitView = TextView(ctx).apply {
-            textSize = 20f * ui
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#202124"))
-            setTypeface(typeface, Typeface.BOLD)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.WHITE)
-                setStroke(ds(6), Color.parseColor("#D93025"))
-            }
-            visibility = View.GONE
-        }
-        root.addView(limitView, FrameLayout.LayoutParams(ds(56), ds(56)))
+        root.addView(reportButton, FrameLayout.LayoutParams(ds(56), ds(56)))
+        // Ville : petite étiquette discrète (texte clair sur fond sombre translucide)
         cityView = TextView(ctx).apply {
-            textSize = 16f * ui
+            textSize = 12f * ui
             maxLines = 1
-            setTextColor(Color.parseColor("#202124"))
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(ds(14), ds(5), ds(14), ds(5))
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER_VERTICAL
+            setTextColor(Color.parseColor("#E8EAED"))
+            setPadding(ds(10), 0, ds(10), 0)
             background = GradientDrawable().apply {
-                cornerRadius = ds(14).toFloat()
-                setColor(Color.WHITE)
+                cornerRadius = ds(12).toFloat()
+                setColor(Color.parseColor("#99202124"))
             }
             visibility = View.GONE
         }
-        root.addView(cityView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(cityView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ds(24)))
         layoutOverlays()
 
         pres.setContentView(root)
@@ -171,8 +166,10 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
             val start = Nav.lastLocation?.let { LatLng(it.latitude, it.longitude) } ?: LatLng(46.6, 2.4)
             m.cameraPosition = CameraPosition.Builder().target(start).zoom(if (Nav.lastLocation != null) 15.0 else 5.0).build()
             val url = if (carContext.isDarkMode) "https://tiles.openfreemap.org/styles/dark" else STYLE_URL
-            m.setStyle(Style.Builder().fromUri(url)) { s ->
+            val local = FullMap.styleJson(carContext, carContext.isDarkMode)
+            m.setStyle(if (local != null) Style.Builder().fromJson(local) else Style.Builder().fromUri(url)) { s ->
                 style = s
+                Buildings.apply(s, Nav.settings.map3d)
                 setupLayers(s)
                 enableLocation(s)
                 drawRoute()
@@ -181,6 +178,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
             }
         }
         Nav.addListener(this)
+        Buildings.addListener(on3dChanged)
         Nav.lastLocation?.let { updateSpeed(it) }
         onSpeedLimit(Nav.speedLimit)
         onCity(Nav.city)
@@ -194,6 +192,14 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
     }
 
     override fun onStableAreaChanged(stableArea: Rect) {}
+
+    /** Toucher de l'écran de la voiture (hôtes Android Auto récents) : bouton Signaler dessiné sur la carte. */
+    override fun onClick(x: Float, y: Float) {
+        val b = reportButton ?: return
+        if (b.visibility != View.VISIBLE) return
+        val slop = dp(14)
+        if (x >= b.left - slop && x <= b.right + slop && y >= b.top - slop && y <= b.bottom + slop) onReport?.invoke()
+    }
 
     override fun onSurfaceDestroyed(container: SurfaceContainer) = release()
 
@@ -231,6 +237,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
 
     fun release() {
         Nav.removeListener(this)
+        Buildings.removeListener(on3dChanged)
         mapView?.let {
             it.onPause()
             it.onStop()
@@ -256,6 +263,14 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
 
     private var autoZoom = 0.0
     private var autoTilt = 45.0
+
+    /** Bascule 3D/2D (téléphone ou voiture) : bâtiments et inclinaison de la caméra. */
+    private val on3dChanged: () -> Unit = {
+        style?.let { Buildings.apply(it, Nav.settings.map3d) }
+        applyCamera(animate = true)
+        // Met à jour le bouton 3D/2D de l'écran de guidage, même si la bascule vient du téléphone
+        onFollowingChanged?.invoke()
+    }
     private var autoZoomAt = 0L
 
     /** Zoom automatique pendant le guidage (vitesse et prochaine sortie). */
@@ -266,7 +281,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         if (now - autoZoomAt < 3000) return
         val dist = Nav.lastProgress?.maneuverDistance ?: Double.MAX_VALUE
         // Vue de dessus dans les derniers mètres avant l'intersection
-        val tilt = Geo.autoTilt(dist).coerceAtMost(45.0)
+        val tilt = Buildings.tilt(Geo.autoTilt(dist).coerceAtMost(45.0), Nav.settings.map3d)
         if (tilt != autoTilt) {
             autoTilt = tilt
             m.locationComponent.tiltWhileTracking(tilt, 1200)
@@ -422,31 +437,29 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
 
     private fun updateSpeed(loc: Location) {
         val kmh = if (loc.hasSpeed()) (loc.speed * 3.6f).toInt() else 0
-        speedView?.text = kmh.toString()
-        val over = Nav.speedLimit?.let { kmh > it + 3 } == true
-        speedView?.setTextColor(Color.parseColor(if (over) "#D93025" else "#202124"))
+        speedBadge?.speed = kmh
     }
 
     override fun onSpeedLimit(limit: Int?) {
-        val v = limitView ?: return
-        if (limit == null) v.visibility = View.GONE else {
-            v.text = limit.toString()
-            v.visibility = View.VISIBLE
-        }
+        val v = speedBadge ?: return
+        if (v.limit == limit) return
+        v.limit = limit
+        layoutOverlays()
     }
 
     override fun onCity(name: String?) {
         val v = cityView ?: return
         if (name == null) v.visibility = View.GONE else {
-            v.text = "📍 $name"
+            v.text = name
             v.visibility = View.VISIBLE
         }
     }
 
     /**
      * Pastilles dans la zone laissée libre par Android Auto (à droite des cartes de guidage) :
-     * fenêtres d'alerte et schéma du rond-point en haut à droite, vitesse et limitation côte à côte
-     * en bas à droite, ville en bas à gauche de la zone libre. La voiture est sous la carte de direction.
+     * fenêtres d'alerte et schéma du rond-point en haut à droite, pastille vitesse + limitation en bas
+     * à droite avec le bouton Signaler au-dessus, ville en bas à gauche de la zone libre.
+     * La voiture est au milieu de l'écran.
      */
     private fun layoutOverlays() {
         val margin = dp(12)
@@ -459,29 +472,48 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
             this.rightMargin = rightMargin
             topMargin = visible.top + margin
         }
-        junctionView?.layoutParams = (junctionView?.layoutParams as? FrameLayout.LayoutParams)?.apply {
-            height = minOf((panelWidth * 0.75).toInt(), (visible.height() * 0.45).toInt())
+        // Vignette du rond-point / de la sortie plus petite, calée à droite, pour mieux voir la carte
+        val junctionWidth = minOf(panelWidth, ds(185))
+        junctionFrame?.layoutParams = (junctionFrame?.layoutParams as? LinearLayout.LayoutParams)?.apply {
+            width = junctionWidth
+            gravity = Gravity.END
         }
-        speedView?.layoutParams = (speedView?.layoutParams as? FrameLayout.LayoutParams)?.apply {
+        junctionFrame?.requestLayout()
+        junctionView?.layoutParams = (junctionView?.layoutParams as? FrameLayout.LayoutParams)?.apply {
+            height = minOf((junctionWidth * 0.72).toInt(), (visible.height() * 0.36).toInt())
+        }
+        // Pastille unique : limitation à gauche, vitesse à droite (un seul rond sans limitation connue)
+        val badgeH = ds(64)
+        val badgeW = if (speedBadge?.limit != null) ds(118) else badgeH
+        val badgeTop = (visible.bottom - margin - badgeH).coerceAtLeast(0)
+        speedBadge?.layoutParams = (speedBadge?.layoutParams as? FrameLayout.LayoutParams)?.apply {
+            width = badgeW
+            height = badgeH
             gravity = Gravity.TOP or Gravity.END
             this.rightMargin = rightMargin
-            topMargin = (visible.bottom - margin - ds(64)).coerceAtLeast(0)
+            topMargin = badgeTop
         }
-        limitView?.layoutParams = (limitView?.layoutParams as? FrameLayout.LayoutParams)?.apply {
+        // Bouton dangers juste au-dessus, aligné à droite sur la pastille de vitesse
+        reportButton?.layoutParams = (reportButton?.layoutParams as? FrameLayout.LayoutParams)?.apply {
             gravity = Gravity.TOP or Gravity.END
-            this.rightMargin = rightMargin + ds(64) + dp(8)
-            topMargin = (visible.bottom - margin - ds(60)).coerceAtLeast(0)
+            this.rightMargin = rightMargin + (badgeH - ds(56)) / 2
+            topMargin = (badgeTop - dp(10) - ds(56)).coerceAtLeast(0)
         }
+        // Ville à gauche, juste au-dessus de l'encart « temps restant » d'Android Auto (bas gauche,
+        // vers 74 % de la hauteur) quand les cartes sont à gauche ; sinon en bas à gauche de la zone libre.
+        val cardsLeft = visible.left > width * 0.15
         cityView?.layoutParams = (cityView?.layoutParams as? FrameLayout.LayoutParams)?.apply {
             gravity = Gravity.TOP or Gravity.START
-            leftMargin = visible.left + margin
-            topMargin = (visible.bottom - margin - ds(34)).coerceAtLeast(0)
+            leftMargin = if (cardsLeft) dp(16) else visible.left + margin
+            topMargin = if (cardsLeft) (height * 0.74 - dp(6) - ds(24)).toInt().coerceAtLeast(0)
+                else (visible.bottom - margin - ds(24)).coerceAtLeast(0)
         }
-        cityView?.maxWidth = (visible.width() - 2 * margin - ds(64) * 2 - dp(16)).coerceAtLeast(ds(80))
+        cityView?.maxWidth = if (cardsLeft) (visible.left - dp(24)).coerceAtLeast(ds(80))
+            else (visible.width() - 2 * margin - badgeW - dp(16)).coerceAtLeast(ds(80))
         cityView?.requestLayout()
-        limitView?.requestLayout()
+        reportButton?.requestLayout()
         panels?.requestLayout()
-        speedView?.requestLayout()
+        speedBadge?.requestLayout()
     }
 
     /** Fenêtre d'alerte (radar, zone de danger, accident...) et schéma du rond-point, comme sur le téléphone. */
@@ -492,7 +524,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
             clipToOutline = true
             visibility = View.GONE
         }
-        val jv = JunctionView(ctx)
+        val jv = JunctionView(ctx).apply { showRoundaboutName = false }
         jf.addView(jv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ds(170)))
         col.addView(jf, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
 
@@ -679,19 +711,13 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         if (!following || !locationReady || Nav.lastLocation == null) return
         val lc = m.locationComponent
         val nav = Nav.navigating
-        // En guidage, la voiture est placée sous la carte de direction (et non au bord de la
-        // zone libre, où elle finissait coupée), en bas de l'écran pour voir la route devant.
+        // En guidage, la voiture est au milieu de l'écran (horizontalement), un peu sous la
+        // mi-hauteur pour voir la route devant : entre les cartes de gauche et les pastilles de droite.
         val fx: Double
         val fy: Double
         if (nav) {
-            val cardsLeft = visible.left > width * 0.15
-            val cardsRight = width - visible.right > width * 0.15
-            fx = when {
-                cardsLeft -> (visible.left / 2.0).coerceIn(width * 0.2, width * 0.5)
-                cardsRight -> ((visible.right + width) / 2.0).coerceIn(width * 0.5, width * 0.8)
-                else -> width / 2.0
-            }
-            fy = height * 0.78
+            fx = width / 2.0
+            fy = height * 0.68
         } else {
             fx = visible.exactCenterX().toDouble()
             fy = visible.exactCenterY().toDouble()
@@ -707,7 +733,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         val speed = Nav.lastLocation?.takeIf { it.hasSpeed() }?.speed ?: 0f
         autoZoom = targetZoom(speed)
         lc.zoomWhileTracking(if (nav) autoZoom else 15.0, duration)
-        autoTilt = if (nav) 45.0 else 0.0
+        autoTilt = if (nav) Buildings.tilt(45.0, Nav.settings.map3d) else 0.0
         lc.tiltWhileTracking(autoTilt, duration)
     }
 
@@ -729,5 +755,57 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         } catch (e: Exception) {
             // trajet trop court
         }
+    }
+}
+
+/**
+ * Vitesse actuelle et limitation dans une seule pastille : panneau de limitation (rond cerclé de
+ * rouge) à gauche, vitesse à droite. La pastille passe au rouge en cas d'excès de vitesse.
+ */
+class CarSpeedBadge(ctx: android.content.Context) : View(ctx) {
+    var speed = 0
+        set(value) { if (field != value) { field = value; invalidate() } }
+    var limit: Int? = null
+        set(value) { if (field != value) { field = value; invalidate() } }
+
+    private val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private val text = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = android.graphics.Paint.Align.CENTER
+    }
+
+    override fun onDraw(c: android.graphics.Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val r = h / 2f
+        val lim = limit
+        val over = lim != null && speed > lim + 3
+        // Fond de la pastille (bordure grise, rouge en cas d'excès)
+        fill.style = android.graphics.Paint.Style.FILL
+        fill.color = Color.parseColor(if (over) "#D93025" else "#DADCE0")
+        c.drawRoundRect(0f, 0f, w, h, r, r, fill)
+        val b = h * 0.05f
+        fill.color = if (over) Color.parseColor("#D93025") else Color.WHITE
+        c.drawRoundRect(b, b, w - b, h - b, r - b, r - b, fill)
+        // Vitesse actuelle, à droite (ou au centre sans limitation)
+        val sx = if (lim != null) w - r else w / 2f
+        text.color = if (over) Color.WHITE else Color.parseColor("#202124")
+        text.textSize = h * 0.40f
+        c.drawText(speed.toString(), sx, h * 0.55f, text)
+        text.textSize = h * 0.15f
+        c.drawText("km/h", sx, h * 0.77f, text)
+        if (lim == null) return
+        // Panneau de limitation, à gauche
+        val lr = r - h * 0.09f
+        fill.color = Color.WHITE
+        c.drawCircle(r, r, lr, fill)
+        fill.style = android.graphics.Paint.Style.STROKE
+        fill.strokeWidth = h * 0.10f
+        fill.color = Color.parseColor("#D93025")
+        c.drawCircle(r, r, lr - fill.strokeWidth / 2f, fill)
+        fill.style = android.graphics.Paint.Style.FILL
+        text.color = Color.parseColor("#202124")
+        text.textSize = if (lim >= 100) h * 0.27f else h * 0.33f
+        c.drawText(lim.toString(), r, r + text.textSize * 0.36f, text)
     }
 }

@@ -319,7 +319,18 @@ object Voice : TextToSpeech.OnInitListener {
             "quota_exceeded" in m -> "crédits ElevenLabs du mois épuisés (ils reviennent à la date de renouvellement)"
             "paid_plan_required" in m || "payment_required" in m || "HTTP 402" in m -> "cette voix demande un abonnement ElevenLabs payant : choisissez une voix de « Vos voix »"
             "voice_not_found" in m || "HTTP 404" in m -> "voix introuvable sur votre compte : choisissez-en une autre"
-            "missing_permissions" in m -> "la clé n'a pas le droit « Text to Speech » : modifiez ses autorisations sur elevenlabs.io"
+            "missing_permissions" in m -> {
+                // ElevenLabs précise le droit manquant (ex. « missing the permission voices_write »)
+                val perm = Regex("permission ([a-z_]+)").find(m)?.groupValues?.get(1)
+                val label = when (perm) {
+                    "voices_write" -> "Voix : Écrire (pour ajouter une voix de la bibliothèque)"
+                    "voices_read" -> "Voix : Lire"
+                    "text_to_speech" -> "Text to Speech : Accès"
+                    null -> "Text to Speech, Voix (lire et écrire)"
+                    else -> perm
+                }
+                "il manque un droit à la clé ElevenLabs : $label. Modifiez ses autorisations sur elevenlabs.io › Developers › API Keys"
+            }
             "invalid_api_key" in m || "HTTP 401" in m -> "clé ElevenLabs refusée (vérifiez qu'elle est bien copiée)"
             "detected_unusual_activity" in m -> "ElevenLabs a bloqué l'offre gratuite pour ce réseau (VPN ?)"
             "voice_limit_reached" in m -> "nombre maximal de voix atteint sur le compte : supprimez-en une sur elevenlabs.io"

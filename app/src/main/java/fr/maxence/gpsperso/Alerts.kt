@@ -100,6 +100,9 @@ class AlertStore(context: Context) {
 
     fun remove(id: String) = save(all().filter { it.id != id })
 
+    /** Signalement confirmé (« toujours là ») : sa durée de vie repart de maintenant. */
+    fun refresh(id: String) = save(all().map { if (it.id == id) it.copy(createdAt = System.currentTimeMillis()) else it })
+
     private fun save(list: List<Alert>) {
         val array = JSONArray()
         list.forEach { array.put(it.toJson()) }

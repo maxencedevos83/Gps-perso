@@ -319,6 +319,12 @@ class Route(
     @Volatile var hereLimits: IntArray? = null
 
     /** Trois points de passage (25, 50, 75 %) pour faire suivre ce trajet à HERE ou TomTom. */
+    /** Point du trajet à [along] mètres du départ. */
+    fun placeAt(along: Double): Place {
+        val i = cumulative.indexOfFirst { it >= along }.let { if (it < 0) points.size - 1 else it }
+        return Place("", "", points[i][0], points[i][1])
+    }
+
     fun samplePlaces(): List<Place> = listOf(0.25, 0.5, 0.75).map { f ->
         val target = totalDistance * f
         val i = cumulative.indexOfFirst { it >= target }.let { if (it < 0) points.size - 1 else it }

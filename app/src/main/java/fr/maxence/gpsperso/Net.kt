@@ -11,7 +11,7 @@ class Place(val name: String, val address: String, val lat: Double, val lon: Dou
 
 /**
  * Services gratuits utilisés :
- * - Photon (komoot) pour la recherche d'adresses,
+ * - Photon (komoot), Base Adresse Nationale et annuaire des entreprises pour la recherche (Geocode.kt),
  * - Valhalla (serveur public FOSSGIS) pour le calcul d'itinéraire,
  * - Overpass (OpenStreetMap) pour les radars fixes.
  */
@@ -36,7 +36,7 @@ object Net {
             .put("filters", JSONObject()
                 .put("attributes", JSONArray(listOf("edge.speed_limit", "edge.road_class", "matched.edge_index", "matched.type")))
                 .put("action", "include"))
-        val json = JSONObject(request(VALHALLA_TRACE, body.toString(), timeoutMs = 10_000))
+        val json = JSONObject(valhalla("trace_attributes", body.toString(), 10_000))
         val edges = json.optJSONArray("edges") ?: return null
         val matched = json.optJSONArray("matched_points") ?: return null
         var edgeIndex = -1
@@ -57,6 +57,28 @@ object Net {
         "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
     )
     private val overpassLock = Any()
+
+    /** Dernier itinéraire calculé sur le téléphone (sans réseau), pour le signaler à l'écran. */
+    @Volatile var lastRouteOffline = false
+
+    /**
+     * Requête Valhalla : serveur en ligne, ou moteur du téléphone (OfflineRouter) quand il n'y a pas
+     * de réseau ou que le serveur ne répond pas, si le graphe France + Espagne est téléchargé.
+     */
+    private fun valhalla(action: String, body: String, timeoutMs: Int): String {
+        val url = if (action == "trace_attributes") VALHALLA_TRACE else VALHALLA
+        if (OfflineRouter.available && OfflineRouter.offline) {
+            if (action == "route") lastRouteOffline = true
+            return OfflineRouter.request(action, body)
+        }
+        return try {
+            request(url, body, timeoutMs = timeoutMs).also { if (action == "route") lastRouteOffline = false }
+        } catch (e: IOException) {
+            if (!OfflineRouter.available) throw e
+            if (action == "route") lastRouteOffline = true
+            OfflineRouter.request(action, body)
+        }
+    }
 
     fun request(
         url: String,
@@ -151,11 +173,18 @@ object Net {
 
     fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
-    fun search(query: String, nearLat: Double?, nearLon: Double?): List<Place> {
+    /**
+     * Recherche d'adresse ou de lieu : Base Adresse Nationale (numéros de rue), Photon,
+     * annuaire des entreprises et Google/HERE si clé (voir [Geocode]).
+     */
+    fun search(query: String, nearLat: Double?, nearLon: Double?): List<Place> = Geocode.search(query, nearLat, nearLon)
+
+    /** Recherche Photon (OpenStreetMap) seule : lieu + propriétés brutes. */
+    fun photon(query: String, nearLat: Double?, nearLon: Double?): List<Pair<Place, JSONObject>> {
         var url = "$PHOTON?q=${enc(query)}&lang=fr&limit=8"
         if (nearLat != null && nearLon != null) url += "&lat=$nearLat&lon=$nearLon"
-        val features = JSONObject(request(url)).getJSONArray("features")
-        val places = ArrayList<Place>()
+        val features = JSONObject(request(url, timeoutMs = 8_000)).getJSONArray("features")
+        val places = ArrayList<Pair<Place, JSONObject>>()
         for (i in 0 until features.length()) {
             val f = features.getJSONObject(i)
             val coords = f.getJSONObject("geometry").getJSONArray("coordinates")
@@ -167,7 +196,7 @@ object Net {
             val name = p.optString("name").ifBlank { street.ifBlank { city } }
             val address = listOf(if (name == street) "" else street, city, p.optString("country"))
                 .filter { it.isNotBlank() && it != name }.joinToString(", ")
-            places.add(Place(name, address, coords.getDouble(1), coords.getDouble(0)))
+            places.add(Place(name, address, coords.getDouble(1), coords.getDouble(0)) to p)
         }
         return places
     }
@@ -213,7 +242,7 @@ object Net {
             .put("costing_options", costingOptions())
             .put("directions_options", JSONObject().put("language", "fr-FR").put("units", "kilometers"))
         if (alternates > 0) body.put("alternates", alternates)
-        val json = JSONObject(request(VALHALLA, body.toString(), timeoutMs = timeoutMs))
+        val json = JSONObject(valhalla("route", body.toString(), timeoutMs))
         val list = arrayListOf(parseTrip(json.getJSONObject("trip")))
         json.optJSONArray("alternates")?.let { alts ->
             for (i in 0 until alts.length()) alts.optJSONObject(i)?.optJSONObject("trip")?.let { list += parseTrip(it) }
@@ -324,7 +353,7 @@ object Net {
             .put("costing_options", costingOptions())
             .put("format", "osrm")
             .put("directions_options", JSONObject().put("language", "fr-FR").put("units", "kilometers"))
-        val json = JSONObject(request(VALHALLA, body.toString()))
+        val json = JSONObject(valhalla("route", body.toString(), 30_000))
         val legs = json.getJSONArray("routes").getJSONObject(0).getJSONArray("legs")
         val found = ArrayList<Pair<DoubleArray, List<Lane>>>()
         for (l in 0 until legs.length()) {
