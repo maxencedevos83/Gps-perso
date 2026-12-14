@@ -1136,6 +1136,18 @@ class MainActivity : Activity(), Nav.Listener {
 
     override fun onMessage(text: String) = toast(text)
 
+    private val hideRerouteBanner = Runnable { findViewById<TextView>(R.id.rerouteBanner).visibility = View.GONE }
+
+    /** Recalcul hors itinéraire : bandeau « Faites demi-tour » ou « Nouvel itinéraire · +5 min ». */
+    override fun onReroute(info: Nav.RerouteInfo) {
+        val v = findViewById<TextView>(R.id.rerouteBanner)
+        v.text = info.text
+        v.background.mutate().setTint(Color.parseColor(if (info.uTurn) "#D93025" else "#E37400"))
+        v.visibility = View.VISIBLE
+        v.removeCallbacks(hideRerouteBanner)
+        v.postDelayed(hideRerouteBanner, if (info.uTurn) 15_000L else 10_000L)
+    }
+
     /** Petite question Oui/Non qui se ferme seule (la même s'affiche sur Android Auto). */
     private fun quickAsk(title: String, message: String?, yes: String, no: String, onYes: () -> Unit, onNo: () -> Unit, onTimeout: () -> Unit = {}) {
         if (isFinishing || isDestroyed) return
@@ -1387,7 +1399,8 @@ class MainActivity : Activity(), Nav.Listener {
         p.maneuver?.let { man ->
             val dist = p.maneuverDistance
             maneuverArrow.text = man.arrow
-            maneuverDistance.text = Geo.formatDistance(dist)
+            // Demi-tour conseillé : pas de distance, c'est « dès que possible ».
+            maneuverDistance.text = if (Nav.uTurnPending && man.type == 13) "Demi-tour" else Geo.formatDistance(dist)
             maneuverText.text = man.instruction
             // Couleur des panneaux français : bleu autoroute, vert route nationale
             val color = Color.parseColor(man.signColor ?: "#0F7B4B")
@@ -2657,7 +2670,8 @@ class MainActivity : Activity(), Nav.Listener {
         Sheet(this).title("❓  Aide et nouveautés", "GPS Perso · version ${BuildConfig.VERSION_NAME}")
             .sectionTitle("Nouveautés")
             .text(
-                "🏙️ Vue 3D ou 2D : bouton 3D/2D à droite de la carte (et dans Affichage de la carte ; sur Android Auto à côté du Menu pendant le guidage, ou dans Réglages). En 2D la carte reste à plat, sans bâtiments en relief. Les bâtiments 3D ne scintillent plus en roulant (ombrage fixe quand la carte tourne, bâtiments opaques).\n" +
+                "↶ Erreur de route : si faire demi-tour est plus rapide que continuer, l'appli dit « Faites demi-tour dès que possible » (bandeau rouge, téléphone et Android Auto). Si le nouvel itinéraire rallonge le trajet, elle annonce combien de minutes en plus (bandeau orange).\n" +
+                    "🏙️ Vue 3D ou 2D : bouton 3D/2D à droite de la carte (et dans Affichage de la carte ; sur Android Auto à côté du Menu pendant le guidage, ou dans Réglages). En 2D la carte reste à plat, sans bâtiments en relief. Les bâtiments 3D ne scintillent plus en roulant (ombrage fixe quand la carte tourne, bâtiments opaques).\n" +
                     "🔎 Recherche : les numéros de rue sont pris en compte (Base Adresse Nationale, le guidage va devant le bon numéro, position estimée entre les voisins s'il manque), et on trouve les sociétés et commerces par leur nom (annuaire des entreprises, OpenStreetMap, et Google ou HERE si une clé est saisie). Pareil sur Android Auto, dans l'agenda et avec « Ok Google, va à … ».\n" +
                     "🙋 Plus interactif : « Police toujours là ? » Oui / Non après un signalement dépassé ; trajet plus rapide proposé en cas de bouchon (Prendre / Ignorer, avec la clé TomTom) ; sur Android Auto, « Ok Google, va à … » lance le guidage dans l'appli.\n" +
                     "🚗 Android Auto : la voiture est au milieu de l'écran (elle était cachée sous l'encart du temps restant), la carte de direction est plus courte (« 4e sortie · nom de la route ») et la vignette du rond-point plus petite, la ville s'affiche discrètement à gauche au-dessus du temps restant, les boutons sont regroupés dans un seul bouton ☰ Menu (touchez l'écran pour le voir pendant le guidage), le schéma du rond-point n'est plus masqué par son nom, un bouton ⚠ Signaler est toujours visible au-dessus de la vitesse, et la vitesse et la limitation sont réunies dans une seule pastille (rouge en cas d'excès).\n" +

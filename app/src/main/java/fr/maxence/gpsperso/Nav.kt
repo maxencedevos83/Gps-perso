@@ -22,6 +22,14 @@ import java.util.concurrent.Executors
 object Nav : LocationListener {
 
     private const val OFF_ROUTE_METERS = 50.0
+    /** Demi-tour proposé seulement en dessous de 90 km/h (m/s). */
+    private const val UTURN_MAX_SPEED = 25f
+    /** Temps compté pour faire le demi-tour lui-même (s). */
+    private const val UTURN_PENALTY_S = 45.0
+    /** Gain minimal pour conseiller le demi-tour (s). */
+    private const val UTURN_MIN_GAIN_S = 60.0
+    /** Les deux trajets doivent partir du même point de la route (m). */
+    private const val UTURN_SAME_ROAD_METERS = 12.0
     private const val ALERT_AHEAD_METERS = 800.0
     private const val FREE_DRIVE_ALERT_METERS = 500.0
     /** Au-delà de cet écart à gauche de la route, une alerte sans sens connu est pour la voie d'en face. */
@@ -68,6 +76,23 @@ object Nav : LocationListener {
         fun onAlertPassed(alert: Alert) {}
         /** Un trajet nettement plus rapide a été trouvé (trafic) : à accepter ou ignorer. */
         fun onFasterRoute(r: Route, savedSeconds: Int) {}
+        /** Après un recalcul hors itinéraire : demi-tour conseillé et/ou trajet rallongé. */
+        fun onReroute(info: RerouteInfo) {}
+    }
+
+    /**
+     * Résultat d'un recalcul hors itinéraire. [uTurn] : faire demi-tour fait gagner [gainSeconds]
+     * par rapport à continuer tout droit. [extraSeconds]/[extraMeters] : allongement du trajet
+     * par rapport à l'itinéraire quitté (négatif = plus court).
+     */
+    class RerouteInfo(val uTurn: Boolean, val gainSeconds: Double, val extraSeconds: Double, val extraMeters: Double) {
+        val text: String
+            get() {
+                val longer = if (extraSeconds >= 60) " · +${Geo.formatDuration(extraSeconds)}" +
+                    (if (extraMeters >= 500) ", +${Geo.formatDistance(extraMeters)}" else "") else ""
+                return if (uTurn) "↶  Faites demi-tour dès que possible$longer"
+                else "Nouvel itinéraire$longer"
+            }
     }
 
     private lateinit var app: Context
@@ -82,6 +107,8 @@ object Nav : LocationListener {
     private val routeIo = Bg.pool("route")
     /** Requêtes Overpass (une à la fois de toute façon, et parfois très longues). */
     private val osmIo = Bg.pool("osm")
+    /** Variante « demi-tour » calculée en même temps que le recalcul normal. */
+    private val uTurnIo = Bg.pool("route-demi-tour")
     private val main = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArrayList<Listener>()
     private val owners = HashSet<Any>()
@@ -114,6 +141,13 @@ object Nav : LocationListener {
     private var lastRerouteAt = 0L
     private var startWhenReady = false
     private val spoken = HashSet<String>()
+
+    /** Consigne « Faites demi-tour » affichée tant que le demi-tour n'est pas fait. */
+    private var uTurnManeuver: Maneuver? = null
+    private var lastUTurnSpokenAt = 0L
+    /** Itinéraire quitté et distance restante dessus, pour mesurer l'allongement. */
+    private var leftRoute: Route? = null
+    private var leftRemaining = 0.0
 
     /** Durée de référence (trafic compris si dispo) pour une distance restante de référence. */
     var etaSeconds = 0.0; private set
@@ -315,17 +349,24 @@ object Nav : LocationListener {
     private var routeGen = 0
     private var rerouteStartedAt = 0L
 
-    private fun computeRoute(from: Location, to: Place, isReroute: Boolean) {
+    private fun computeRoute(from: Location, to: Place, isReroute: Boolean, offRoute: Boolean = false) {
         rerouting = true
         rerouteStartedAt = System.currentTimeMillis()
         val gen = ++routeGen
         val via = listOfNotNull(stop)
         val heading = if (from.hasBearing() && from.hasSpeed() && from.speed > 3) from.bearing else null
         val withOptions = !isReroute && via.isEmpty()
+        Net.avoidTolls = settings.avoidTolls
+        Net.avoidHighways = settings.avoidHighways
+        // Hors itinéraire : on calcule aussi le trajet en repartant dans l'autre sens (demi-tour),
+        // sauf à vive allure (voie rapide, où le demi-tour est impossible).
+        val backward = if (offRoute && heading != null && from.speed < UTURN_MAX_SPEED) uTurnIo.submit(java.util.concurrent.Callable<Route?> {
+            try {
+                Net.routes(from.latitude, from.longitude, to.lat, to.lon, (heading + 180f) % 360f, via, 0, timeoutMs = 12_000).firstOrNull()
+            } catch (e: Exception) { null }
+        }) else null
         routeIo.execute {
             val list = try {
-                Net.avoidTolls = settings.avoidTolls
-                Net.avoidHighways = settings.avoidHighways
                 Net.routes(from.latitude, from.longitude, to.lat, to.lon, heading, via, if (withOptions) 2 else 0,
                     timeoutMs = if (isReroute) 15_000 else 30_000).ifEmpty { throw java.io.IOException("aucun trajet") }
             } catch (e: Exception) {
@@ -339,14 +380,18 @@ object Nav : LocationListener {
                 }
                 return@execute
             }
-            val r = list.first()
+            val forward = list.first()
+            val back = try { backward?.get(8, java.util.concurrent.TimeUnit.SECONDS) } catch (e: Exception) { null }
+            val gain = back?.let { uTurnGain(forward, it) } ?: 0.0
+            val uTurn = gain > 0
+            val r = if (uTurn) back!! else forward
             main.post {
                 if (gen != routeGen || destination !== to) return@post
                 if (!isReroute) {
                     routeOptions = if (list.size > 1) list else emptyList()
                     optionsFrom = from
                 }
-                onRouteReady(r, isReroute)
+                onRouteReady(r, isReroute, if (offRoute) gain else null)
                 if (routeOptions.size > 1 && !isReroute) emit { it.onRouteOptions(routeOptions) }
             }
             // Le reste (limitations, péages, trafic, voies, météo, radars) ne retarde jamais le guidage.
@@ -406,7 +451,27 @@ object Nav : LocationListener {
         osmIo.execute { loadOsmForRoute(r) }
     }
 
-    private fun onRouteReady(r: Route, isReroute: Boolean) {
+    /**
+     * Gain (s) à faire demi-tour plutôt qu'à continuer, ou 0 si le demi-tour ne vaut pas la peine.
+     * Le trajet « demi-tour » doit partir du même point de la même route : sur une route à
+     * chaussées séparées, il partirait de la chaussée d'en face, et ce n'est pas un vrai demi-tour.
+     */
+    private fun uTurnGain(forward: Route, back: Route): Double {
+        val a = forward.points.firstOrNull() ?: return 0.0
+        val b = back.points.firstOrNull() ?: return 0.0
+        if (Geo.distance(a[0], a[1], b[0], b[1]) > UTURN_SAME_ROAD_METERS) return 0.0
+        val gain = forward.totalTime - (back.totalTime + UTURN_PENALTY_S)
+        return if (gain >= UTURN_MIN_GAIN_S && gain >= forward.totalTime * 0.05) gain else 0.0
+    }
+
+    /** [uTurnGain] non nul : recalcul hors itinéraire (gain du demi-tour, 0 = tout droit). */
+    private fun onRouteReady(r: Route, isReroute: Boolean, uTurnGain: Double? = null) {
+        val previous = leftRoute
+        val previousRemaining = leftRemaining
+        val wasUTurn = uTurnManeuver != null
+        // Le trajet quitté ne sert qu'aux recalculs hors itinéraire.
+        if (uTurnGain == null) leftRoute = null
+        uTurnManeuver = null
         rerouting = false
         fasterRoute = null
         lastRerouteAt = System.currentTimeMillis()
@@ -419,7 +484,8 @@ object Nav : LocationListener {
         spoken.removeAll { it.startsWith("m-") }
         computeRouteAlerts()
         lastLocation?.let { refreshEta(it) }
-        if (isReroute) say("Nouvel itinéraire")
+        if (uTurnGain != null) announceReroute(r, uTurnGain, previous, previousRemaining, wasUTurn)
+        else if (isReroute) say("Nouvel itinéraire")
         if (trafficActive()) {
             loadIncidents(if (isReroute) TomTom.boxesAlong(r, 0.0, 90_000.0, maxBoxes = 2) else TomTom.boxesAlong(r))
         }
@@ -431,8 +497,13 @@ object Nav : LocationListener {
         if (navigating) lastLocation?.let { updateNavigation(it) }
     }
 
+    /** Un demi-tour est conseillé et pas encore fait. */
+    val uTurnPending: Boolean get() = uTurnManeuver != null
+
     fun clearRoute() {
         stopNavigation()
+        leftRoute = null
+        uTurnManeuver = null
         route = null
         destination = null
         stop = null
@@ -484,7 +555,13 @@ object Nav : LocationListener {
         if (rerouting && System.currentTimeMillis() - rerouteStartedAt > 20_000) rerouting = false
         if (offRouteCount >= 3 && !rerouting && System.currentTimeMillis() - lastRerouteAt > 8000) {
             offRouteCount = 0
-            computeRoute(loc, dest, isReroute = true)
+            // Allongement mesuré par rapport au premier itinéraire quitté (pas au demi-tour proposé
+            // entre-temps, qui part déjà dans le « mauvais » sens).
+            if (uTurnManeuver == null) {
+                leftRoute = r
+                leftRemaining = (r.totalDistance - p.along).coerceAtLeast(0.0)
+            }
+            computeRoute(loc, dest, isReroute = true, offRoute = true)
         }
 
         stop?.let { st ->
@@ -502,11 +579,22 @@ object Nav : LocationListener {
             return
         }
 
+        // Demi-tour fait : on a avancé sur le nouveau trajet.
+        if (uTurnManeuver != null && p.along > 40 && p.offRoute < 30) uTurnManeuver = null
+
         // Prochaine manœuvre
         val index = r.maneuvers.indexOfFirst { r.cumulative[it.beginIndex] > p.along + 3 }
         var man: Maneuver? = null
         var dist = 0.0
-        if (index >= 0) {
+        val uTurn = uTurnManeuver
+        if (uTurn != null) {
+            man = uTurn
+            // Rappel si l'on n'a toujours pas fait demi-tour
+            if (System.currentTimeMillis() - lastUTurnSpokenAt > 45_000) {
+                lastUTurnSpokenAt = System.currentTimeMillis()
+                say(uTurn.instruction)
+            }
+        } else if (index >= 0) {
             man = r.maneuvers[index]
             dist = r.cumulative[man.beginIndex] - p.along
             val speedKmh = if (loc.hasSpeed()) loc.speed * 3.6 else 50.0
@@ -532,7 +620,8 @@ object Nav : LocationListener {
 
         // Durée restante : référence (trafic compris si dispo) au prorata de la distance
         val remainingTime = etaSeconds * remaining / etaDistance
-        val progress = Progress(man, dist, r.maneuvers.getOrNull(index + 1).takeIf { index >= 0 }, remaining, remainingTime,
+        val next = if (uTurn != null) r.maneuvers.getOrNull(index).takeIf { index >= 0 } else r.maneuvers.getOrNull(index + 1).takeIf { index >= 0 }
+        val progress = Progress(man, dist, next, remaining, remainingTime,
             if (trafficActive()) trafficDelay else 0.0)
         lastProgress = progress
         emit { it.onProgress(progress) }
@@ -543,6 +632,31 @@ object Nav : LocationListener {
             .filter { it.second in -10.0..ALERT_AHEAD_METERS && wantedNow(it.first, loc) }
             .minByOrNull { it.second }
         showAlert(ahead?.first, ahead?.second)
+    }
+
+    /** Recalcul hors itinéraire : demi-tour conseillé, ou trajet rallongé, à la voix et à l'écran. */
+    private fun announceReroute(r: Route, uTurnGain: Double, previous: Route?, previousRemaining: Double, wasUTurn: Boolean) {
+        // Durées Valhalla des deux côtés (sans trafic), pour comparer ce qui est comparable.
+        val extraSeconds = if (previous != null && previous.totalDistance > 0)
+            r.totalTime - previous.totalTime * previousRemaining / previous.totalDistance else 0.0
+        val extraMeters = if (previous != null) r.totalDistance - previousRemaining else 0.0
+        val uTurn = uTurnGain > 0
+        val minutes = Math.round(extraSeconds / 60.0)
+        val longer = if (minutes >= 1) ", ${if (minutes == 1L) "une minute" else "$minutes minutes"} de plus" else ""
+        val now = System.currentTimeMillis()
+        if (uTurn) {
+            uTurnManeuver = Maneuver(type = 13, instruction = "Faites demi-tour dès que possible",
+                verbalAlert = null, verbalPre = null, beginIndex = 0)
+            // Toujours pas fait demi-tour : pas besoin de le redire à chaque recalcul.
+            if (!wasUTurn || now - lastUTurnSpokenAt > 30_000) {
+                lastUTurnSpokenAt = now
+                say("Faites demi-tour dès que possible$longer")
+            }
+        } else say("Nouvel itinéraire$longer")
+        if (uTurn || extraSeconds >= 60) {
+            val info = RerouteInfo(uTurn, uTurnGain, extraSeconds, extraMeters)
+            emit { it.onReroute(info) }
+        }
     }
 
     /** « Restez sur les 2 voies de droite », quand les bonnes voies sont toutes d'un côté. */
