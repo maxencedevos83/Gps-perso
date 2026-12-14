@@ -268,6 +268,8 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
     private val on3dChanged: () -> Unit = {
         style?.let { Buildings.apply(it, Nav.settings.map3d) }
         applyCamera(animate = true)
+        // Met à jour le bouton 3D/2D de l'écran de guidage, même si la bascule vient du téléphone
+        onFollowingChanged?.invoke()
     }
     private var autoZoomAt = 0L
 
