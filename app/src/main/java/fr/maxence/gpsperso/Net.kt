@@ -11,7 +11,7 @@ class Place(val name: String, val address: String, val lat: Double, val lon: Dou
 
 /**
  * Services gratuits utilisés :
- * - Photon (komoot) pour la recherche d'adresses,
+ * - Photon (komoot), Base Adresse Nationale et annuaire des entreprises pour la recherche (Geocode.kt),
  * - Valhalla (serveur public FOSSGIS) pour le calcul d'itinéraire,
  * - Overpass (OpenStreetMap) pour les radars fixes.
  */
@@ -173,11 +173,18 @@ object Net {
 
     fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
-    fun search(query: String, nearLat: Double?, nearLon: Double?): List<Place> {
+    /**
+     * Recherche d'adresse ou de lieu : Base Adresse Nationale (numéros de rue), Photon,
+     * annuaire des entreprises et Google/HERE si clé (voir [Geocode]).
+     */
+    fun search(query: String, nearLat: Double?, nearLon: Double?): List<Place> = Geocode.search(query, nearLat, nearLon)
+
+    /** Recherche Photon (OpenStreetMap) seule : lieu + propriétés brutes. */
+    fun photon(query: String, nearLat: Double?, nearLon: Double?): List<Pair<Place, JSONObject>> {
         var url = "$PHOTON?q=${enc(query)}&lang=fr&limit=8"
         if (nearLat != null && nearLon != null) url += "&lat=$nearLat&lon=$nearLon"
-        val features = JSONObject(request(url)).getJSONArray("features")
-        val places = ArrayList<Place>()
+        val features = JSONObject(request(url, timeoutMs = 8_000)).getJSONArray("features")
+        val places = ArrayList<Pair<Place, JSONObject>>()
         for (i in 0 until features.length()) {
             val f = features.getJSONObject(i)
             val coords = f.getJSONObject("geometry").getJSONArray("coordinates")
@@ -189,7 +196,7 @@ object Net {
             val name = p.optString("name").ifBlank { street.ifBlank { city } }
             val address = listOf(if (name == street) "" else street, city, p.optString("country"))
                 .filter { it.isNotBlank() && it != name }.joinToString(", ")
-            places.add(Place(name, address, coords.getDouble(1), coords.getDouble(0)))
+            places.add(Place(name, address, coords.getDouble(1), coords.getDouble(0)) to p)
         }
         return places
     }
