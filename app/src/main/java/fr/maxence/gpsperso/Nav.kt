@@ -30,6 +30,8 @@ object Nav : LocationListener {
     private const val DIRECTION_TOLERANCE = 75.0
     private const val INCIDENTS_REFRESH_MS = 15 * 60_000L
     private const val ETA_REFRESH_MS = 10 * 60_000L
+    private const val FASTER_CHECK_MS = 5 * 60_000L
+    private const val FASTER_SNOOZE_MS = 15 * 60_000L
 
     /** État du guidage à un instant donné. */
     class Progress(
@@ -62,6 +64,10 @@ object Nav : LocationListener {
         fun onWeather(warnings: List<Weather.Warning>) {}
         fun onParkingChanged() {}
         fun onRouteOptions(options: List<Route>) {}
+        /** Un signalement (police, accident…) vient d'être dépassé : « Toujours là ? ». */
+        fun onAlertPassed(alert: Alert) {}
+        /** Un trajet nettement plus rapide a été trouvé (trafic) : à accepter ou ignorer. */
+        fun onFasterRoute(r: Route, savedSeconds: Int) {}
     }
 
     private lateinit var app: Context
@@ -402,6 +408,7 @@ object Nav : LocationListener {
 
     private fun onRouteReady(r: Route, isReroute: Boolean) {
         rerouting = false
+        fasterRoute = null
         lastRerouteAt = System.currentTimeMillis()
         route = r
         segmentHint = 0
@@ -457,6 +464,7 @@ object Nav : LocationListener {
         if (!navigating) return
         navigating = false
         currentAlert = null
+        fasterRoute = null
         NavService.stop(app)
         Voice.stop()
         emit { it.onAlert(null, null) }
@@ -590,6 +598,12 @@ object Nav : LocationListener {
     private fun showAlert(alert: Alert?, distance: Double?) {
         val previous = currentAlert
         currentAlert = if (alert != null && distance != null) alert to distance else null
+        // Signalement que l'on vient de dépasser (il était tout proche puis a disparu) : on demande s'il est toujours là
+        if (previous != null && (alert == null || alert.id != previous.first.id) && previous.second < 250 &&
+            previous.first.type in AlertType.reportable && spoken.add("c-${previous.first.id}")) {
+            val passed = previous.first
+            emit { it.onAlertPassed(passed) }
+        }
         if (alert == null || distance == null) {
             if (previous != null) emit { it.onAlert(null, null) }
             return
@@ -690,6 +704,20 @@ object Nav : LocationListener {
         val limit = a.detail?.let { Regex("\\d{2,3}").find(it)?.value?.toIntOrNull() } ?: speedLimit ?: return false
         val kmh = if (loc.hasSpeed()) loc.speed * 3.6 else return false
         return kmh > limit + 2
+    }
+
+    /**
+     * Réponse à « Toujours là ? ». Oui : un signalement perso repart pour sa durée de vie.
+     * Non : le signalement perso est supprimé, celui d'une autre source n'est plus annoncé.
+     */
+    fun confirmAlert(a: Alert, stillThere: Boolean) {
+        if (a.source == "moi") {
+            if (stillThere) alertStore.refresh(a.id) else alertStore.remove(a.id)
+            alertsChanged()
+        } else if (!stillThere) {
+            ignoreAlert(a.id)
+        }
+        emit { it.onMessage(if (stillThere) "Merci, signalement confirmé" else "Merci, signalement retiré") }
     }
 
     /** « Leurre » : cette alerte ne sera plus jamais annoncée. */
@@ -852,6 +880,88 @@ object Nav : LocationListener {
         }
     }
 
+    // ---------- Trajet plus rapide (trafic) ----------
+
+    /** Trajet plus rapide proposé, en attente de la réponse du conducteur. */
+    var fasterRoute: Route? = null; private set
+    private var lastFasterCheckAt = 0L
+    private var fasterDeclinedAt = 0L
+
+    /**
+     * Toutes les 5 minutes en guidage (trafic TomTom actif) : Valhalla propose d'autres trajets depuis
+     * la position, TomTom donne leur durée avec le trafic et celle du trajet suivi. Si l'un fait gagner
+     * au moins 5 minutes (et 8 %), on le propose (Accepter / Ignorer). Fil principal.
+     */
+    private fun checkFasterRoute(loc: Location, r: Route) {
+        val dest = destination ?: return
+        if (stop != null || !settings.hasTomTom || rerouting || fasterRoute != null) return
+        val along = r.project(loc.latitude, loc.longitude, segmentHint).along
+        val remaining = r.totalDistance - along
+        if (remaining < 5000) return
+        lastFasterCheckAt = System.currentTimeMillis()
+        val key = settings.tomtomKey
+        val heading = if (loc.hasBearing() && loc.hasSpeed() && loc.speed > 3) loc.bearing else null
+        val mine = listOf(0.25, 0.5, 0.75).map { r.placeAt(along + remaining * it) }
+        val hint = segmentHint
+        io.execute {
+            try {
+                val current = TomTom.eta(key, loc.latitude, loc.longitude, dest.lat, dest.lon, mine).travelTime
+                Net.avoidTolls = settings.avoidTolls
+                Net.avoidHighways = settings.avoidHighways
+                val alts = Net.routes(loc.latitude, loc.longitude, dest.lat, dest.lon, heading, emptyList(), 2, timeoutMs = 20_000)
+                var best: Route? = null
+                var bestTime = current
+                for (a in alts) {
+                    // Même chemin que le trajet suivi : rien à proposer
+                    val differs = (1..9).any { k ->
+                        val p = a.placeAt(a.totalDistance * k / 10.0)
+                        r.project(p.lat, p.lon, hint).offRoute > 200
+                    }
+                    if (!differs) continue
+                    val t = TomTom.eta(key, loc.latitude, loc.longitude, dest.lat, dest.lon, a.samplePlaces()).travelTime
+                    if (t < bestTime) { best = a; bestTime = t }
+                }
+                val b = best ?: return@execute
+                val saved = current - bestTime
+                if (saved < 300 || saved < current * 0.08) return@execute
+                b.trafficTime = bestTime
+                main.post {
+                    if (route !== r || !navigating || destination !== dest) return@post
+                    fasterRoute = b
+                    val min = Math.round(saved / 60.0)
+                    say("Trajet plus rapide trouvé : $min minutes de gagnées")
+                    emit { it.onFasterRoute(b, saved.toInt()) }
+                }
+            } catch (e: Exception) {
+                // trafic facultatif
+            }
+        }
+    }
+
+    /** Le conducteur accepte le trajet plus rapide proposé. */
+    fun acceptFasterRoute() {
+        val r = fasterRoute ?: return
+        val dest = destination ?: return
+        val from = lastLocation
+        fasterRoute = null
+        routeGen++
+        onRouteReady(r, isReroute = true)
+        r.trafficTime?.let { etaSeconds = it }
+        emit { it.onEtaChanged() }
+        if (from != null) io.execute {
+            enrichRoute(r, from, dest, r.samplePlaces(), applyLimits = true)
+            try { Net.addLanes(r, from.latitude, from.longitude, dest.lat, dest.lon, null, emptyList()) } catch (e: Exception) { }
+        }
+        osmIo.execute { loadOsmForRoute(r) }
+    }
+
+    /** Proposition ignorée : pas de nouvelle proposition pendant 15 minutes. */
+    fun declineFasterRoute() {
+        if (fasterRoute == null) return
+        fasterRoute = null
+        fasterDeclinedAt = System.currentTimeMillis()
+    }
+
     /** Toutes les minutes : incidents et heure d'arrivée rafraîchis selon les besoins. */
     private fun periodicRefresh() {
         val loc = lastLocation ?: return
@@ -864,6 +974,7 @@ object Nav : LocationListener {
                 loadIncidents(TomTom.boxesAlong(r, along, along + 90_000, maxBoxes = 2))
             }
             if (now - lastEtaAt > ETA_REFRESH_MS) refreshEta(loc)
+            if (now - lastFasterCheckAt > FASTER_CHECK_MS && now - fasterDeclinedAt > FASTER_SNOOZE_MS) checkFasterRoute(loc, r)
         } else if (!navigating) {
             val center = incidentsCenter
             val moved = center == null || center.distanceTo(loc) > 15_000

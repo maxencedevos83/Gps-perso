@@ -1129,6 +1129,32 @@ class MainActivity : Activity(), Nav.Listener {
 
     override fun onMessage(text: String) = toast(text)
 
+    /** Petite question Oui/Non qui se ferme seule (la même s'affiche sur Android Auto). */
+    private fun quickAsk(title: String, message: String?, yes: String, no: String, onYes: () -> Unit, onNo: () -> Unit, onTimeout: () -> Unit = {}) {
+        if (isFinishing || isDestroyed) return
+        var answered = false
+        val d = android.app.AlertDialog.Builder(this)
+            .setTitle(title)
+            .apply { if (message != null) setMessage(message) }
+            .setPositiveButton(yes) { _, _ -> answered = true; onYes() }
+            .setNegativeButton(no) { _, _ -> answered = true; onNo() }
+            .show()
+        main.postDelayed({
+            if (!answered && d.isShowing) {
+                d.dismiss()
+                onTimeout()
+            }
+        }, 12_000)
+    }
+
+    override fun onAlertPassed(alert: Alert) =
+        quickAsk("${alert.type.label} toujours là ?", null, "Oui", "Non",
+            { Nav.confirmAlert(alert, true) }, { Nav.confirmAlert(alert, false) })
+
+    override fun onFasterRoute(r: Route, savedSeconds: Int) =
+        quickAsk("Trajet plus rapide : −${Geo.formatDuration(savedSeconds.toDouble())}", "Bouchon sur le trajet actuel.", "Prendre", "Ignorer",
+            { Nav.acceptFasterRoute() }, { Nav.declineFasterRoute() }, { Nav.declineFasterRoute() })
+
     override fun onAltitude(meters: Int?) {
         val v = findViewById<TextView>(R.id.altitudeText)
         if (meters == null) v.visibility = View.GONE else {
@@ -2601,7 +2627,8 @@ class MainActivity : Activity(), Nav.Listener {
         Sheet(this).title("❓  Aide et nouveautés", "GPS Perso · version ${BuildConfig.VERSION_NAME}")
             .sectionTitle("Nouveautés")
             .text(
-                "🚗 Android Auto : la voiture est placée au-dessus de l'encart du temps restant (elle était cachée dessous), le schéma du rond-point n'est plus masqué par son nom, un bouton ⚠ Signaler est toujours visible au-dessus de la vitesse, et la vitesse et la limitation sont réunies dans une seule pastille (rouge en cas d'excès).\n" +
+                "🙋 Plus interactif : « Police toujours là ? » Oui / Non après un signalement dépassé ; trajet plus rapide proposé en cas de bouchon (Prendre / Ignorer, avec la clé TomTom) ; sur Android Auto, « Ok Google, va à … » lance le guidage dans l'appli.\n" +
+                    "🚗 Android Auto : la voiture est au milieu de l'écran (elle était cachée sous l'encart du temps restant), la carte de direction est plus courte (« 4e sortie · nom de la route ») et la vignette du rond-point plus petite, la ville s'affiche discrètement à gauche au-dessus du temps restant, les boutons sont regroupés dans un seul bouton ☰ Menu (touchez l'écran pour le voir pendant le guidage), le schéma du rond-point n'est plus masqué par son nom, un bouton ⚠ Signaler est toujours visible au-dessus de la vitesse, et la vitesse et la limitation sont réunies dans une seule pastille (rouge en cas d'excès).\n" +
                     "📦 Rouler sans réseau en France et en Espagne (Cartes hors ligne › Télécharger toute la carte) : la carte s'affiche partout et les trajets se calculent sur le téléphone, recalcul compris, sur le téléphone comme sur Android Auto.\n" +
                     "🛣️ Info trafic autoroute façon 107.7 : sur autoroute, le GPS annonce les accidents, bouchons, fermetures et dangers des 60 km à venir (à l'entrée, toutes les 20 min et dès qu'un nouvel événement apparaît). Et la vraie radio 107.7 en direct (VINCI Autoroutes, Sanef, Autoroute Info), au bouton ou automatiquement sur autoroute : menu ☰ › Info trafic autoroute, ou Réglages sur Android Auto.\n" +
                     "🛠️ Android Auto : correction du plantage au choix d'une adresse (écran de choix du trajet).\n" +

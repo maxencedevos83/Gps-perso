@@ -73,7 +73,54 @@ class GpsCarSession : Session() {
                 if (CarUi.carMap === m) CarUi.carMap = null
             }
         })
-        return NavScreen(carContext, m).also { CarUi.carMap = m }
+        val screen = NavScreen(carContext, m).also { CarUi.carMap = m }
+        handleNavigateIntent(intent)
+        return screen
+    }
+
+    /** « Ok Google, va à… » : l'Assistant de la voiture envoie la destination à l'appli. */
+    override fun onNewIntent(intent: Intent) {
+        if (handleNavigateIntent(intent)) carContext.getCarService(androidx.car.app.ScreenManager::class.java).popToRoot()
+    }
+
+    /**
+     * Intention CarContext.ACTION_NAVIGATE : « geo:lat,lon?q=texte » ou « geo:0,0?q=adresse ».
+     * Avec des coordonnées on part directement, sinon on cherche l'adresse (Photon) puis on démarre.
+     */
+    private fun handleNavigateIntent(intent: Intent): Boolean {
+        if (intent.action != CarContext.ACTION_NAVIGATE) return false
+        val uri = intent.data ?: return false
+        val ssp = uri.schemeSpecificPart ?: return false
+        val coords = ssp.substringBefore('?')
+        val query = ssp.substringAfter('?', "").split('&')
+            .firstOrNull { it.startsWith("q=") }?.removePrefix("q=")
+            ?.let { java.net.URLDecoder.decode(it, "UTF-8") }?.trim()?.ifBlank { null }
+        val ll = coords.split(',').mapNotNull { it.trim().toDoubleOrNull() }
+        val lat = ll.getOrNull(0)
+        val lon = ll.getOrNull(1)
+        val main = Handler(Looper.getMainLooper())
+        fun go(place: Place) {
+            if (!Nav.setDestination(place, autoStart = true)) {
+                CarToast.makeText(carContext, "Position GPS pas encore trouvée", CarToast.LENGTH_LONG).show()
+            } else CarToast.makeText(carContext, "En route vers ${place.name}", CarToast.LENGTH_SHORT).show()
+        }
+        if (lat != null && lon != null && (lat != 0.0 || lon != 0.0)) {
+            // Le texte peut être « lat,lon (Nom) » : on garde le nom s'il y en a un
+            val name = query?.substringAfter('(', "")?.substringBefore(')')?.ifBlank { null } ?: query ?: "Destination"
+            go(Place(name, "", lat, lon))
+            return true
+        }
+        val q = query ?: return false
+        CarToast.makeText(carContext, "Recherche de « $q »…", CarToast.LENGTH_SHORT).show()
+        val near = Nav.lastLocation
+        Nav.io.execute {
+            val found = try { Net.search(q, near?.latitude, near?.longitude).firstOrNull() } catch (e: Exception) { null }
+            main.post {
+                if (found == null) CarToast.makeText(carContext, "« $q » introuvable", CarToast.LENGTH_LONG).show()
+                else go(found)
+            }
+        }
+        return true
     }
 }
 
@@ -162,7 +209,7 @@ object CarUi {
     }
 
     fun step(m: Maneuver): Step {
-        val b = Step.Builder(m.instruction).setManeuver(carManeuver(m))
+        val b = Step.Builder(shortCue(m)).setManeuver(carManeuver(m))
         m.sign?.takeIf { it.isNotBlank() }?.let { b.setRoad(it) }
         val lanes = m.lanes
         if (!lanes.isNullOrEmpty()) {
@@ -177,6 +224,20 @@ object CarUi {
             b.setLanesImage(lanesIcon(m, lanes))
         }
         return b.build()
+    }
+
+    /**
+     * Texte court pour la carte de direction d'Android Auto (elle grandit avec le texte et cachait
+     * la carte) : « 4e sortie » au rond-point, sinon le nom de la route ; la phrase complète est dite à voix haute.
+     */
+    private fun shortCue(m: Maneuver): String {
+        val road = m.sign?.takeIf { it.isNotBlank() } ?: m.toStreets.firstOrNull { it.isNotBlank() }
+        if (m.kind == Maneuver.Kind.ROUNDABOUT && m.roundaboutExit > 0) {
+            val n = m.roundaboutExit
+            val exit = if (n == 1) "1re sortie" else "${n}e sortie"
+            return if (road != null) "$exit · $road" else exit
+        }
+        return road ?: m.instruction
     }
 
     /** Rond-point : numéro de la sortie et son angle réel, pour que la carte d'Android Auto l'affiche. */
@@ -317,8 +378,57 @@ class NavScreen(carContext: CarContext, private val carMap: CarMap) : Screen(car
         }
     }
 
+    /** « Police toujours là ? » après l'avoir dépassée : Oui / Non d'un toucher, comme Waze. */
+    override fun onAlertPassed(alert: Alert) {
+        if (carContext.carAppApiLevel < CarAppApiLevels.LEVEL_5) return
+        safe {
+            val app = carContext.getCarService(AppManager::class.java)
+            val popup = androidx.car.app.model.Alert.Builder(CONFIRM_ALERT, CarText.create("${alert.type.label} toujours là ?"), 10_000)
+                .addAction(Action.Builder().setTitle("Oui").setOnClickListener {
+                    Nav.confirmAlert(alert, true)
+                    safe { app.dismissAlert(CONFIRM_ALERT) }
+                }.build())
+                .addAction(Action.Builder().setTitle("Non").setOnClickListener {
+                    Nav.confirmAlert(alert, false)
+                    safe { app.dismissAlert(CONFIRM_ALERT) }
+                }.build())
+                .build()
+            app.showAlert(popup)
+        }
+    }
+
+    /** Trajet plus rapide trouvé : Accepter / Ignorer (sans réponse, il est ignoré). */
+    override fun onFasterRoute(r: Route, savedSeconds: Int) {
+        if (carContext.carAppApiLevel < CarAppApiLevels.LEVEL_5) {
+            CarToast.makeText(carContext, "Trajet plus rapide : −${Geo.formatDuration(savedSeconds.toDouble())} (☰ Menu pour le prendre)", CarToast.LENGTH_LONG).show()
+            return
+        }
+        safe {
+            val app = carContext.getCarService(AppManager::class.java)
+            val popup = androidx.car.app.model.Alert.Builder(FASTER_ALERT,
+                CarText.create("Trajet plus rapide : −${Geo.formatDuration(savedSeconds.toDouble())}"), 15_000)
+                .setSubtitle(CarText.create("Bouchon sur le trajet actuel"))
+                .addAction(Action.Builder().setTitle("Prendre").setOnClickListener {
+                    Nav.acceptFasterRoute()
+                    safe { app.dismissAlert(FASTER_ALERT) }
+                }.build())
+                .addAction(Action.Builder().setTitle("Ignorer").setOnClickListener {
+                    Nav.declineFasterRoute()
+                    safe { app.dismissAlert(FASTER_ALERT) }
+                }.build())
+                .setCallback(object : androidx.car.app.model.AlertCallback {
+                    override fun onCancel(reason: Int) { if (reason == androidx.car.app.model.AlertCallback.REASON_TIMEOUT) Nav.declineFasterRoute() }
+                    override fun onDismiss() {}
+                })
+                .build()
+            app.showAlert(popup)
+        }
+    }
+
     private companion object {
         const val DANGER_ALERT = 1
+        const val CONFIRM_ALERT = 2
+        const val FASTER_ALERT = 3
     }
 
     override fun onGetTemplate(): Template {
@@ -327,17 +437,15 @@ class NavScreen(carContext: CarContext, private val carMap: CarMap) : Screen(car
         val route = Nav.route
         val dest = Nav.destination
         if (Nav.navigating && route != null) {
-            strip.addAction(CarUi.action("Arrêter") { Nav.stopNavigation() })
-            strip.addAction(CarUi.action("Signaler") { screenManager.push(ReportScreen(carContext)) })
-            strip.addAction(CarUi.action("Étape") { screenManager.push(StationsScreen(carContext)) })
-            strip.addAction(CarUi.action("Réglages") { screenManager.push(SettingsScreen(carContext)) })
+            // Un seul bouton « Menu », qu'Android Auto cache pendant le guidage et réaffiche d'un toucher
+            strip.addAction(CarUi.action("☰ Menu") { screenManager.push(NavMenuScreen(carContext)) })
             val p = Nav.lastProgress
             val man = p?.maneuver
             if (p == null || man == null) {
                 b.setNavigationInfo(RoutingInfo.Builder().setLoading(true).build())
             } else {
                 val info = RoutingInfo.Builder().setCurrentStep(CarUi.step(man), CarUi.distance(p.maneuverDistance))
-                p.nextManeuver?.let { info.setNextStep(CarUi.step(it)) }
+                // Pas de ligne « Puis » : la carte de direction reste petite (la suite est annoncée à la voix)
                 b.setNavigationInfo(info.build())
                 val color = when {
                     p.trafficDelay >= 600 -> CarColor.RED
@@ -885,5 +993,30 @@ class VoiceScreen(carContext: CarContext) : Screen(carContext) {
         }
         if (!text.isNullOrBlank()) r.addText(text)
         return r.build()
+    }
+}
+
+/** Menu du guidage : tout ce qui était dans la barre d'actions, regroupé derrière un seul bouton. */
+class NavMenuScreen(carContext: CarContext) : Screen(carContext) {
+    override fun onGetTemplate(): Template {
+        val list = ItemList.Builder()
+        fun item(title: String, onClick: () -> Unit) =
+            list.addItem(Row.Builder().setTitle(title).setOnClickListener { onClick() }.build())
+        Nav.fasterRoute?.let {
+            item("⚡  Prendre le trajet plus rapide") {
+                Nav.acceptFasterRoute()
+                screenManager.pop()
+            }
+        }
+        item("⚠️  Signaler") { screenManager.push(ReportScreen(carContext)) }
+        item("⛽  Ajouter une étape") { screenManager.push(StationsScreen(carContext)) }
+        item("🛣️  Info trafic autoroute") { screenManager.push(HighwayScreen(carContext)) }
+        item("🔊  Annonces vocales") { screenManager.push(SoundScreen(carContext)) }
+        item("⚙️  Réglages") { screenManager.push(SettingsScreen(carContext)) }
+        item("⏹  Arrêter le guidage") {
+            Nav.stopNavigation()
+            screenManager.pop()
+        }
+        return ListTemplate.Builder().setTitle("Menu").setHeaderAction(Action.BACK).setSingleList(list.build()).build()
     }
 }

@@ -134,19 +134,21 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
             }
         }
         root.addView(reportButton, FrameLayout.LayoutParams(ds(56), ds(56)))
+        // Ville : petite étiquette discrète (texte clair sur fond sombre translucide)
         cityView = TextView(ctx).apply {
-            textSize = 16f * ui
+            textSize = 12f * ui
             maxLines = 1
-            setTextColor(Color.parseColor("#202124"))
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(ds(14), ds(5), ds(14), ds(5))
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER_VERTICAL
+            setTextColor(Color.parseColor("#E8EAED"))
+            setPadding(ds(10), 0, ds(10), 0)
             background = GradientDrawable().apply {
-                cornerRadius = ds(14).toFloat()
-                setColor(Color.WHITE)
+                cornerRadius = ds(12).toFloat()
+                setColor(Color.parseColor("#99202124"))
             }
             visibility = View.GONE
         }
-        root.addView(cityView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(cityView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ds(24)))
         layoutOverlays()
 
         pres.setContentView(root)
@@ -437,7 +439,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
     override fun onCity(name: String?) {
         val v = cityView ?: return
         if (name == null) v.visibility = View.GONE else {
-            v.text = "📍 $name"
+            v.text = name
             v.visibility = View.VISIBLE
         }
     }
@@ -446,7 +448,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
      * Pastilles dans la zone laissée libre par Android Auto (à droite des cartes de guidage) :
      * fenêtres d'alerte et schéma du rond-point en haut à droite, pastille vitesse + limitation en bas
      * à droite avec le bouton Signaler au-dessus, ville en bas à gauche de la zone libre.
-     * La voiture est sous la carte de direction, au-dessus de l'encart du temps restant.
+     * La voiture est au milieu de l'écran.
      */
     private fun layoutOverlays() {
         val margin = dp(12)
@@ -459,8 +461,15 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
             this.rightMargin = rightMargin
             topMargin = visible.top + margin
         }
+        // Vignette du rond-point / de la sortie plus petite, calée à droite, pour mieux voir la carte
+        val junctionWidth = minOf(panelWidth, ds(185))
+        junctionFrame?.layoutParams = (junctionFrame?.layoutParams as? LinearLayout.LayoutParams)?.apply {
+            width = junctionWidth
+            gravity = Gravity.END
+        }
+        junctionFrame?.requestLayout()
         junctionView?.layoutParams = (junctionView?.layoutParams as? FrameLayout.LayoutParams)?.apply {
-            height = minOf((panelWidth * 0.75).toInt(), (visible.height() * 0.45).toInt())
+            height = minOf((junctionWidth * 0.72).toInt(), (visible.height() * 0.36).toInt())
         }
         // Pastille unique : limitation à gauche, vitesse à droite (un seul rond sans limitation connue)
         val badgeH = ds(64)
@@ -479,12 +488,17 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
             this.rightMargin = rightMargin + (badgeH - ds(56)) / 2
             topMargin = (badgeTop - dp(10) - ds(56)).coerceAtLeast(0)
         }
+        // Ville à gauche, juste au-dessus de l'encart « temps restant » d'Android Auto (bas gauche,
+        // vers 74 % de la hauteur) quand les cartes sont à gauche ; sinon en bas à gauche de la zone libre.
+        val cardsLeft = visible.left > width * 0.15
         cityView?.layoutParams = (cityView?.layoutParams as? FrameLayout.LayoutParams)?.apply {
             gravity = Gravity.TOP or Gravity.START
-            leftMargin = visible.left + margin
-            topMargin = (visible.bottom - margin - ds(34)).coerceAtLeast(0)
+            leftMargin = if (cardsLeft) dp(16) else visible.left + margin
+            topMargin = if (cardsLeft) (height * 0.74 - dp(6) - ds(24)).toInt().coerceAtLeast(0)
+                else (visible.bottom - margin - ds(24)).coerceAtLeast(0)
         }
-        cityView?.maxWidth = (visible.width() - 2 * margin - badgeW - dp(16)).coerceAtLeast(ds(80))
+        cityView?.maxWidth = if (cardsLeft) (visible.left - dp(24)).coerceAtLeast(ds(80))
+            else (visible.width() - 2 * margin - badgeW - dp(16)).coerceAtLeast(ds(80))
         cityView?.requestLayout()
         reportButton?.requestLayout()
         panels?.requestLayout()
@@ -686,20 +700,13 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         if (!following || !locationReady || Nav.lastLocation == null) return
         val lc = m.locationComponent
         val nav = Nav.navigating
-        // En guidage, la voiture est placée sous la carte de direction (et non au bord de la
-        // zone libre, où elle finissait coupée), entre cette carte et l'encart du temps restant.
+        // En guidage, la voiture est au milieu de l'écran (horizontalement), un peu sous la
+        // mi-hauteur pour voir la route devant : entre les cartes de gauche et les pastilles de droite.
         val fx: Double
         val fy: Double
         if (nav) {
-            val cardsLeft = visible.left > width * 0.15
-            val cardsRight = width - visible.right > width * 0.15
-            fx = when {
-                cardsLeft -> (visible.left / 2.0).coerceIn(width * 0.2, width * 0.5)
-                cardsRight -> ((visible.right + width) / 2.0).coerceIn(width * 0.5, width * 0.8)
-                else -> width / 2.0
-            }
-            // Au-dessus de l'encart « temps restant » d'Android Auto (bas gauche), qui la cachait à 78 %
-            fy = height * (if (cardsLeft || cardsRight) 0.64 else 0.72)
+            fx = width / 2.0
+            fy = height * 0.68
         } else {
             fx = visible.exactCenterX().toDouble()
             fy = visible.exactCenterY().toDouble()
