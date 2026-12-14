@@ -149,6 +149,21 @@ object Geo {
         else -> "${(m / 1000).roundToInt()} kilomètres"
     }
 
+    /** « 12,40 € » */
+    fun formatPrice(euros: Double): String = String.format(java.util.Locale.FRANCE, "%.2f €", euros)
+
+    /** « 12 euros 40 », pour la voix. */
+    fun spokenPrice(euros: Double): String {
+        val cents = (euros * 100).roundToInt()
+        val e = cents / 100
+        val c = cents % 100
+        return when {
+            e == 0 -> "$c centimes"
+            c == 0 -> if (e == 1) "1 euro" else "$e euros"
+            else -> (if (e == 1) "1 euro " else "$e euros ") + String.format(java.util.Locale.FRANCE, "%02d", c)
+        }
+    }
+
     fun formatDuration(seconds: Double): String {
         val totalMin = (seconds / 60).roundToInt().coerceAtLeast(1)
         val h = totalMin / 60
@@ -268,6 +283,23 @@ class Lane(val indications: List<String>, val valid: Boolean) {
     }
 }
 
+/**
+ * Gare de péage où l'on paie (HERE) : nom, position, prix voiture (classe 1) en euros.
+ * En système fermé (France), HERE donne l'entrée et la sortie ; on paie à la sortie.
+ */
+class TollGate(
+    val name: String,
+    val lat: Double,
+    val lon: Double,
+    val price: Double?,
+    val operator: String?,
+) {
+    /** Distance depuis le départ du trajet (m), -1 si la gare n'a pas pu être placée sur le tracé. */
+    @Volatile var along: Double = -1.0
+    val key: String get() = String.format(java.util.Locale.US, "%.4f,%.4f", lat, lon)
+    val priceText: String get() = price?.let { Geo.formatPrice(it) } ?: "prix inconnu"
+}
+
 class Projection(val segment: Int, val along: Double, val offRoute: Double)
 
 class Route(
@@ -301,6 +333,11 @@ class Route(
 
     /** Montant total des péages en euros (HERE), si connu. */
     @Volatile var tollCost: Double? = null
+    /** Gares de péage du trajet, dans l'ordre de passage (HERE). */
+    @Volatile var tollGates: List<TollGate> = emptyList()
+
+    /** Total des péages encore à payer après la position [along] (gares placées sur le tracé). */
+    fun tollsAhead(along: Double): Double = tollGates.filter { it.along > along }.sumOf { it.price ?: 0.0 }
 
     private companion object {
         const val GRID = 0.01

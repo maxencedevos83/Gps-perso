@@ -1245,8 +1245,10 @@ class MainActivity : Activity(), Nav.Listener {
         val via = Nav.stop?.let { "\nÉtape : ${it.name}" } ?: ""
         val avoid = listOfNotNull(if (settings.avoidTolls) "sans péage" else null, if (settings.avoidHighways) "sans autoroute" else null)
         val tolls = when {
-            r.tollCost != null && r.tollCost!! > 0.05 -> "\n💶 Péages : " + String.format(Locale.FRANCE, "%.2f €", r.tollCost)
-            r.hasToll -> "\n💶 Trajet avec péages" + if (settings.hasHere) "" else " (prix : ajoutez une clé HERE)"
+            r.tollCost != null && r.tollCost!! > 0.05 -> "\n💶 Péages : " + String.format(Locale.FRANCE, "%.2f €", r.tollCost) +
+                r.tollGates.take(6).joinToString("") { "\n   · ${it.name.removePrefix("Péage ")} : ${it.priceText}" } +
+                if (r.tollGates.size > 6) "\n   · … et ${r.tollGates.size - 6} autres" else ""
+            r.hasToll -> "\n💶 Trajet avec péages" + if (settings.hasHere) "" else " (prix de chaque péage : ajoutez une clé HERE gratuite)"
             avoid.isNotEmpty() -> "\n✅ Trajet " + avoid.joinToString(", ")
             else -> ""
         }
@@ -1457,7 +1459,14 @@ class MainActivity : Activity(), Nav.Listener {
         val arrival = SimpleDateFormat("HH:mm", Locale.FRANCE).format(Date(p.arrivalMillis))
         navEta.text = "$arrival · ${Geo.formatDuration(p.remainingTime)}"
         val traffic = if (p.trafficDelay >= 60) " · bouchons +${Geo.formatDuration(p.trafficDelay)}" else ""
-        navRemaining.text = "${Geo.formatDistance(p.remaining)} restants$traffic"
+        // Péages : prix de la prochaine gare à l'approche, sinon ce qui reste à payer
+        val toll = p.nextToll
+        val tolls = when {
+            toll != null && p.nextTollDistance < 20_000 -> " · 💶 ${toll.priceText} dans ${Geo.formatDistance(p.nextTollDistance.coerceAtLeast(0.0))}"
+            p.tollsAhead > 0.05 -> " · 💶 reste ${Geo.formatPrice(p.tollsAhead)}"
+            else -> ""
+        }
+        navRemaining.text = "${Geo.formatDistance(p.remaining)} restants$traffic$tolls"
     }
 
     /** Voies à prendre (sur fond blanc) à l'approche de la manœuvre, comme sur TomTom. */
@@ -2693,7 +2702,8 @@ class MainActivity : Activity(), Nav.Listener {
         Sheet(this).title("❓  Aide et nouveautés", "GPS Perso · version ${BuildConfig.VERSION_NAME}")
             .sectionTitle("Nouveautés")
             .text(
-                "📍 Guidage : votre position reste bien visible, centrée dans le bas de la carte (téléphone et Android Auto). Elle pouvait rester en haut, cachée derrière le bandeau de direction, quand le guidage démarrait juste après l'aperçu du trajet.\n" +
+                "💶 Péages : le prix de chaque gare est listé sous le trajet, annoncé à 1,5 km de la gare et rappelé au passage avec ce qui reste à payer (téléphone et Android Auto). Nécessite la clé HERE gratuite.\n" +
+                    "📍 Guidage : votre position reste bien visible, centrée dans le bas de la carte (téléphone et Android Auto). Elle pouvait rester en haut, cachée derrière le bandeau de direction, quand le guidage démarrait juste après l'aperçu du trajet.\n" +
                     "↶ Erreur de route : si faire demi-tour est plus rapide que continuer, l'appli dit « Faites demi-tour dès que possible » (bandeau rouge, téléphone et Android Auto). Si le nouvel itinéraire rallonge le trajet, elle annonce combien de minutes en plus (bandeau orange).\n" +
                     "🏙️ Vue 3D ou 2D : bouton 3D/2D à droite de la carte (et dans Affichage de la carte ; sur Android Auto à côté du Menu pendant le guidage, ou dans Réglages). En 2D la carte reste à plat, sans bâtiments en relief. Les bâtiments 3D ne scintillent plus en roulant (ombrage fixe quand la carte tourne, bâtiments opaques).\n" +
                     "🔎 Recherche : les numéros de rue sont pris en compte (Base Adresse Nationale, le guidage va devant le bon numéro, position estimée entre les voisins s'il manque), et on trouve les sociétés et commerces par leur nom (annuaire des entreprises, OpenStreetMap, et Google ou HERE si une clé est saisie). Pareil sur Android Auto, dans l'agenda et avec « Ok Google, va à … ».\n" +
@@ -3011,7 +3021,7 @@ class MainActivity : Activity(), Nav.Listener {
         val tolls = switchRow("Éviter les péages", settings.avoidTolls)
         val highways = switchRow("Éviter les autoroutes", settings.avoidHighways)
         sheet.view(tolls).view(highways)
-        sheet.text("Le prix des péages s'affiche sous le trajet si une clé HERE est saisie (☰ › Réglages › Services connectés).", "#5F6368", 13f)
+        sheet.text("Le prix total et celui de chaque gare de péage s'affichent sous le trajet, et sont annoncés en route, si une clé HERE est saisie (☰ › Réglages › Services connectés).", "#5F6368", 13f)
         sheet.onDismiss {
             if (tolls.isChecked != settings.avoidTolls || highways.isChecked != settings.avoidHighways) {
                 settings.avoidTolls = tolls.isChecked
