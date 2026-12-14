@@ -439,6 +439,12 @@ class NavScreen(carContext: CarContext, private val carMap: CarMap) : Screen(car
         if (Nav.navigating && route != null) {
             // Un seul bouton « Menu », qu'Android Auto cache pendant le guidage et réaffiche d'un toucher
             strip.addAction(CarUi.action("☰ Menu") { screenManager.push(NavMenuScreen(carContext)) })
+            // Bascule 3D / 2D en un geste (le bouton affiche la vue actuelle, comme sur le téléphone)
+            strip.addAction(CarUi.action(if (Nav.settings.map3d) "3D" else "2D") {
+                val threeD = Buildings.toggle(Nav.settings)
+                CarToast.makeText(carContext, if (threeD) "Vue 3D" else "Vue 2D (à plat)", CarToast.LENGTH_SHORT).show()
+                invalidate()
+            })
             val p = Nav.lastProgress
             val man = p?.maneuver
             if (p == null || man == null) {
@@ -800,6 +806,10 @@ class SettingsScreen(carContext: CarContext) : Screen(carContext) {
             })
         })
         val avoid = listOfNotNull(if (s.avoidTolls) "sans péage" else null, if (s.avoidHighways) "sans autoroute" else null)
+        list.addItem(row("🏙️  Vue de la carte", if (s.map3d) "3D : inclinée, bâtiments en relief" else "2D : à plat") {
+            Buildings.toggle(s)
+            invalidate()
+        })
         list.addItem(row("🛣️  Options d'itinéraire", avoid.joinToString(" · ").ifBlank { "Péages et autoroutes autorisés" }) {
             screenManager.push(RouteOptionsScreen(carContext))
         })

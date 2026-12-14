@@ -29,6 +29,11 @@ class Settings(context: Context) {
             else -> 0.0
         }
 
+    /** Vue 3D (carte inclinée, bâtiments en relief) ou 2D (à plat, sans bâtiments en relief). */
+    var map3d: Boolean
+        get() = prefs.getBoolean("map_3d", true)
+        set(v) = prefs.edit().putBoolean("map_3d", v).apply()
+
     /**
      * Taille des bandeaux du haut pendant le guidage : "grand" (schéma d'échangeur et grand bandeau radar),
      * "compact" (par défaut : une seule bande, radar en pastille) ou "mini" (une ligne).
