@@ -529,6 +529,19 @@
                     android:textSize="22sp" />
 
                 <TextView
+                    android:id="@+id/btn3d"
+                    android:layout_width="52dp"
+                    android:layout_height="52dp"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_round"
+                    android:elevation="4dp"
+                    android:gravity="center"
+                    android:text="3D"
+                    android:textColor="#1A73E8"
+                    android:textSize="17sp"
+                    android:textStyle="bold" />
+
+                <TextView
                     android:id="@+id/btnMute"
                     android:layout_width="52dp"
                     android:layout_height="52dp"

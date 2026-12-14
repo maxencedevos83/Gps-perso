@@ -29,6 +29,11 @@ class Settings(context: Context) {
             else -> 0.0
         }
 
+    /** Vue 3D (carte inclinée, bâtiments en relief) ou 2D (à plat, sans bâtiments en relief). */
+    var map3d: Boolean
+        get() = prefs.getBoolean("map_3d", true)
+        set(v) = prefs.edit().putBoolean("map_3d", v).apply()
+
     /**
      * Taille des bandeaux du haut pendant le guidage : "grand" (schéma d'échangeur et grand bandeau radar),
      * "compact" (par défaut : une seule bande, radar en pastille) ou "mini" (une ligne).
@@ -190,6 +195,21 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("show_bison_fute", true)
         set(v) = prefs.edit().putBoolean("show_bison_fute", v).apply()
 
+    /** Point trafic parlé sur autoroute (façon 107.7). */
+    var highwayInfo: Boolean
+        get() = prefs.getBoolean("highway_info", true)
+        set(v) = prefs.edit().putBoolean("highway_info", v).apply()
+
+    /** Radio 107.7 : "manuel" (bouton seulement) ou "auto" (dès qu'on roule sur autoroute). */
+    var radioMode: String
+        get() = prefs.getString("radio_mode", "manuel") ?: "manuel"
+        set(v) = prefs.edit().putString("radio_mode", v).apply()
+
+    /** Station 107.7 : "auto" (selon la région) ou l'identifiant d'une station de Radio.stations. */
+    var radioStation: String
+        get() = prefs.getString("radio_station", "auto") ?: "auto"
+        set(v) = prefs.edit().putString("radio_station", v).apply()
+
     var showWeather: Boolean
         get() = prefs.getBoolean("show_weather", true)
         set(v) = prefs.edit().putBoolean("show_weather", v).apply()
@@ -216,6 +236,16 @@ class Settings(context: Context) {
 
     val hasHome: Boolean get() = !homeLat.isNaN() && !homeLon.isNaN()
     val hasLufop: Boolean get() = lufopKey.isNotBlank()
+    /** Afficher la carte complète France + Espagne quand elle est installée (sinon tuiles en ligne). */
+    var useFullMap: Boolean
+        get() = prefs.getBoolean("use_full_map", true)
+        set(v) = prefs.edit().putBoolean("use_full_map", v).apply()
+
+    /** Télécharger la carte complète aussi en données mobiles (sinon Wi-Fi seulement). */
+    var fullMapAllowMobile: Boolean
+        get() = prefs.getBoolean("full_map_mobile", false)
+        set(v) = prefs.edit().putBoolean("full_map_mobile", v).apply()
+
     val hasGoogle: Boolean get() = googleKey.isNotBlank()
     val hasEleven: Boolean get() = elevenKey.isNotBlank()
 

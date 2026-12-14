@@ -21,6 +21,8 @@ class JunctionView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? 
 
     var maneuver: Maneuver? = null
         set(value) { if (field !== value) { field = value; invalidate() } }
+    /** false : pas de panneau avec le nom du rond-point (Android Auto, où il cachait le schéma). */
+    var showRoundaboutName = true
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
@@ -217,7 +219,7 @@ class JunctionView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? 
         }
 
         // Panneau de direction
-        val label = m.towardText ?: m.toStreets.firstOrNull()
+        val label = if (showRoundaboutName) m.towardText ?: m.toStreets.firstOrNull() else null
         if (label != null) {
             val ref = m.targetRef
             text.textSize = h * 0.075f
