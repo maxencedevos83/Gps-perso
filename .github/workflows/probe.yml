@@ -4,40 +4,26 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: Géocodage adresses (Géoplateforme IGN, BAN, Photon) et entreprises (SIRENE)
+      - name: Flux Radio VINCI Autoroutes 107.7 (annuaire radio-browser)
         run: |
           python3 - <<'PY'
           import urllib.request, json, urllib.parse
-          def get(u):
+          seen=set()
+          for q in ("vinci autoroutes","107.7","autoroute info","sanef 107.7","radio trafic"):
+            u="https://de1.api.radio-browser.info/json/stations/byname/"+urllib.parse.quote(q)
             try:
-              return json.loads(urllib.request.urlopen(urllib.request.Request(u,headers={'User-Agent':'GPSPerso/0.1 probe'}),timeout=30).read())
+              data=json.loads(urllib.request.urlopen(urllib.request.Request(u,headers={'User-Agent':'GPSPerso/0.1 probe'}),timeout=30).read())
             except Exception as e:
-              return {'ERR':str(e)[:200]}
-          q=urllib.parse.quote
-          for a in ("12 rue de rivoli paris","45 avenue de la république toulon","8 bd de strasbourg 83000","3 rue jean jaures"):
-            for base in ("https://data.geopf.fr/geocodage/search?index=address&limit=3&lat=43.12&lon=5.93&q=","https://api-adresse.data.gouv.fr/search/?limit=3&lat=43.12&lon=5.93&q=","https://photon.komoot.io/api/?lang=fr&limit=3&lat=43.12&lon=5.93&q="):
-              r=get(base+q(a))
-              print('==',base[:40],a)
-              for f in r.get('features',[])[:3]:
-                print('  ',f['geometry']['coordinates'],json.dumps(f['properties'],ensure_ascii=False)[:400])
-              if 'ERR' in r: print('  ',r)
-          for p in ("decathlon toulon","carrefour la valette","airbus helicopters marignane","boulangerie paul toulon"):
-            print('== POI geopf',p)
-            r=get("https://data.geopf.fr/geocodage/search?index=poi&limit=3&lat=43.12&lon=5.93&q="+q(p))
-            for f in r.get('features',[])[:3]: print('  ',f['geometry']['coordinates'],json.dumps(f['properties'],ensure_ascii=False)[:400])
-            if 'ERR' in r: print('  ',r)
-            print('== entreprises',p)
-            r=get("https://recherche-entreprises.api.gouv.fr/search?per_page=3&q="+q(p))
-            print('   total',r.get('total_results'), r.get('ERR'))
-            for e in r.get('results',[])[:3]:
-              s=e.get('siege',{})
-              print('   ',e.get('nom_complet'),'|',e.get('nom_raison_sociale'),'| siege',s.get('adresse'),s.get('latitude'),s.get('longitude'),s.get('etat_administratif'),s.get('liste_enseignes'))
-              for m in e.get('matching_etablissements',[])[:3]:
-                print('      match',json.dumps({k:m.get(k) for k in ('adresse','latitude','longitude','etat_administratif','liste_enseignes','nom_commercial','est_siege','libelle_commune','code_postal')},ensure_ascii=False))
-            print('== entreprises near_point',p)
-            r=get("https://recherche-entreprises.api.gouv.fr/near_point?lat=43.12&long=5.93&radius=20&per_page=3&q="+q(p.split()[0]))
-            print('   ',json.dumps(r,ensure_ascii=False)[:700])
-            print('== photon',p)
-            r=get("https://photon.komoot.io/api/?lang=fr&limit=3&lat=43.12&lon=5.93&q="+q(p))
-            for f in r.get('features',[])[:3]: print('  ',json.dumps(f['properties'],ensure_ascii=False)[:300])
+              print(q,'ERR',e); continue
+            for s in data:
+              key=s['url_resolved']
+              if key in seen: continue
+              seen.add(key)
+              ok='?'
+              try:
+                r=urllib.request.urlopen(urllib.request.Request(key,headers={'User-Agent':'GPSPerso/0.1 probe','Icy-MetaData':'0'}),timeout=10)
+                ok=f"{r.status} {r.headers.get('Content-Type')} {len(r.read(4096))}o"
+              except Exception as e:
+                ok='ERR '+str(e)[:60]
+              print(json.dumps({'name':s['name'],'url':s['url'],'resolved':key,'codec':s['codec'],'br':s['bitrate'],'lastcheckok':s['lastcheckok'],'votes':s['votes'],'test':ok},ensure_ascii=False))
           PY
