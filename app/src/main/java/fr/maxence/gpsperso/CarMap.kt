@@ -90,6 +90,8 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
     /** false quand le conducteur a déplacé la carte : bouton « recentrer ». */
     var following = true
         private set
+    /** Passage en suivi de la position sans perdre le cadrage (voir Follow). */
+    private val follow = Follow()
     var onFollowingChanged: (() -> Unit)? = null
 
     override fun onSurfaceAvailable(container: SurfaceContainer) {
@@ -231,6 +233,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
     private fun setFollowing(value: Boolean) {
         if (following == value) return
         following = value
+        if (!value) follow.stopped()
         if (!value && locationReady) map?.locationComponent?.cameraMode = CameraMode.NONE
         onFollowingChanged?.invoke()
     }
@@ -247,6 +250,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         map = null
         style = null
         locationReady = false
+        follow.stopped()
         presentation?.dismiss()
         presentation = null
         virtualDisplay?.release()
@@ -276,7 +280,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
     /** Zoom automatique pendant le guidage (vitesse et prochaine sortie). */
     private fun maybeAutoZoom(loc: Location) {
         val m = map ?: return
-        if (!following || !locationReady || !Nav.navigating) return
+        if (!following || !locationReady || !Nav.navigating || follow.transitioning) return
         val now = System.currentTimeMillis()
         if (now - autoZoomAt < 3000) return
         val dist = Nav.lastProgress?.maneuverDistance ?: Double.MAX_VALUE
@@ -709,7 +713,6 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
     private fun applyCamera(animate: Boolean) {
         val m = map ?: return
         if (!following || !locationReady || Nav.lastLocation == null) return
-        val lc = m.locationComponent
         val nav = Nav.navigating
         // En guidage, la voiture est au milieu de l'écran (horizontalement), un peu sous la
         // mi-hauteur pour voir la route devant : entre les cartes de gauche et les pastilles de droite.
@@ -717,7 +720,10 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         val fy: Double
         if (nav) {
             fx = width / 2.0
-            fy = height * 0.68
+            // Bas de l'écran, mais jamais sous le panneau du temps restant ni collé en haut
+            val low = (visible.bottom - ds(48)).toDouble()
+            val high = (visible.top + ds(80)).toDouble()
+            fy = if (visible.isEmpty || low <= high) height * 0.68 else (height * 0.68).coerceIn(high, low)
         } else {
             fx = visible.exactCenterX().toDouble()
             fy = visible.exactCenterY().toDouble()
@@ -727,14 +733,16 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
             (2 * fx - width).coerceAtLeast(0.0), (2 * fy - height).coerceAtLeast(0.0),
             (width - 2 * fx).coerceAtLeast(0.0), (height - 2 * fy).coerceAtLeast(0.0)
         )
-        lc.cameraMode = if (nav) CameraMode.TRACKING_GPS else CameraMode.TRACKING
         val duration = if (animate) 600L else 0L
-        lc.paddingWhileTracking(padding, duration)
         val speed = Nav.lastLocation?.takeIf { it.hasSpeed() }?.speed ?: 0f
         autoZoom = targetZoom(speed)
-        lc.zoomWhileTracking(if (nav) autoZoom else 15.0, duration)
         autoTilt = if (nav) Buildings.tilt(45.0, Nav.settings.map3d) else 0.0
-        lc.tiltWhileTracking(autoTilt, duration)
+        // Passage en suivi : marges posées avant la transition (sinon MapLibre les ignore et la
+        // voiture reste là où l'aperçu du trajet l'avait mise), puis recadrage à l'arrivée.
+        follow.track(
+            m, if (nav) CameraMode.TRACKING_GPS else CameraMode.TRACKING, padding,
+            if (nav) autoZoom else 15.0, autoTilt, duration
+        ) { applyCamera(animate = true) }
     }
 
     /** Aperçu du trajet complet avant le départ. */

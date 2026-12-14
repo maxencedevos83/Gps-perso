@@ -925,11 +925,8 @@ class MainActivity : Activity(), Nav.Listener {
     private fun followFree() {
         val m = map ?: return
         if (!locationReady) return
-        val lc = m.locationComponent
-        lc.cameraMode = CameraMode.TRACKING_GPS
-        lc.paddingWhileTracking(doubleArrayOf(0.0, 0.0, 0.0, 0.0), 600)
-        lc.tiltWhileTracking(0.0, 600)
-        if (m.cameraPosition.zoom < 14.0) lc.zoomWhileTracking(16.0, 1000)
+        val zoom = m.cameraPosition.zoom.let { if (it < 14.0) 16.0 else it }
+        follow.track(m, CameraMode.TRACKING_GPS, doubleArrayOf(0.0, 0.0, 0.0, 0.0), zoom, 0.0, 600) {}
     }
 
     /** L'appli a eu une erreur la dernière fois : on la montre pour pouvoir me l'envoyer. */
@@ -951,6 +948,8 @@ class MainActivity : Activity(), Nav.Listener {
     private var autoZoomValue = 0.0
     private var autoTiltValue = 0.0
     private var guidanceTopPadding = -1.0
+    /** Passage en suivi de la position sans perdre le cadrage (voir Follow). */
+    private val follow = Follow()
 
     /**
      * Caméra de guidage : le véhicule est placé dans le bas de la partie de carte réellement visible
@@ -960,14 +959,40 @@ class MainActivity : Activity(), Nav.Listener {
     private fun followVehicle() {
         val m = map ?: return
         if (!locationReady) return
-        val lc = m.locationComponent
-        if (mapView.height <= 0) return
-        lc.cameraMode = CameraMode.TRACKING_GPS
-        guidanceTopPadding = -1.0
-        updateGuidancePadding(600)
-        autoZoomValue = 0.0
-        autoTiltValue = -1.0
-        applyAutoZoom(force = true)
+        val padding = guidancePadding() ?: return
+        val dist = Nav.lastProgress?.maneuverDistance ?: Double.MAX_VALUE
+        val speed = lastLocation?.takeIf { it.hasSpeed() }?.speed ?: 0f
+        val zoom = Geo.autoZoom(speed, dist, settings.guidanceZoomBias)
+        val tilt = Buildings.tilt(Geo.autoTilt(dist), settings.map3d)
+        // Recadrage complet une fois la caméra arrivée sur la voiture (les bandeaux ont pu changer)
+        val settle = {
+            guidanceTopPadding = -1.0
+            updateGuidancePadding(300)
+            autoZoomValue = 0.0
+            autoTiltValue = -1.0
+            applyAutoZoom(force = true)
+        }
+        guidanceTopPadding = padding[1]
+        autoZoomValue = zoom
+        autoTiltValue = tilt
+        autoZoomAt = System.currentTimeMillis()
+        follow.track(m, CameraMode.TRACKING_GPS, padding, zoom, tilt, 600, settle)
+    }
+
+    /**
+     * Marges de la caméra de guidage : la voiture est centrée horizontalement, aux 3/4 de la partie
+     * de carte visible entre les bandeaux du haut et le panneau du bas.
+     */
+    private fun guidancePadding(): DoubleArray? {
+        val h = mapView.height.takeIf { it > 0 } ?: return null
+        val bottom = (if (navPanel.visibility == View.VISIBLE) navPanel.height else 0) + insetBottom + dp(8)
+        val overlayTop = (topContainer.bottom - topContainer.paddingBottom).coerceIn(0, h)
+        val visibleBottom = h - bottom
+        val free = (visibleBottom - overlayTop).coerceAtLeast(dp(120))
+        // Voiture aux 3/4 de la zone libre : on voit la route devant, et un peu derrière
+        val carY = (overlayTop + free * 0.72).coerceAtMost(visibleBottom - dp(40).toDouble())
+        val top = (2 * carY - visibleBottom).coerceAtLeast(0.0)
+        return doubleArrayOf(0.0, top, 0.0, bottom.toDouble())
     }
 
     /**
@@ -977,22 +1002,19 @@ class MainActivity : Activity(), Nav.Listener {
     private fun updateGuidancePadding(duration: Long) {
         val m = map ?: return
         if (!navigating || !locationReady || m.locationComponent.cameraMode != CameraMode.TRACKING_GPS) return
-        val h = mapView.height.takeIf { it > 0 } ?: return
-        val bottom = (if (navPanel.visibility == View.VISIBLE) navPanel.height else 0) + insetBottom + dp(8)
-        val overlayTop = (topContainer.bottom - topContainer.paddingBottom).coerceIn(0, h)
-        val visibleBottom = h - bottom
-        val free = (visibleBottom - overlayTop).coerceAtLeast(dp(120))
-        // Voiture aux 3/4 de la zone libre : on voit la route devant, et un peu derrière
-        val carY = (overlayTop + free * 0.72).coerceAtMost(visibleBottom - dp(40).toDouble())
-        val top = (2 * carY - visibleBottom).coerceAtLeast(0.0)
+        // Pendant que la caméra rejoint la voiture, MapLibre ignorerait la marge : recadrage à l'arrivée
+        if (follow.transitioning) return
+        val padding = guidancePadding() ?: return
+        val top = padding[1]
         if (Math.abs(top - guidanceTopPadding) < dp(12)) return
         guidanceTopPadding = top
-        m.locationComponent.paddingWhileTracking(doubleArrayOf(0.0, top, 0.0, bottom.toDouble()), duration)
+        m.locationComponent.paddingWhileTracking(padding, duration)
     }
 
     private fun applyAutoZoom(force: Boolean = false) {
         val m = map ?: return
         if (!navigating || !locationReady || m.locationComponent.cameraMode != CameraMode.TRACKING_GPS) return
+        if (follow.transitioning) return
         val now = System.currentTimeMillis()
         val dist = Nav.lastProgress?.maneuverDistance ?: Double.MAX_VALUE
         // Près d'une intersection on réagit plus vite (toutes les secondes au lieu de 3 s)
@@ -1115,7 +1137,7 @@ class MainActivity : Activity(), Nav.Listener {
         updateBottomSpacer()
         showRouteSummary(r)
         // Aperçu du trajet : la carte arrête de suivre la voiture le temps de le montrer en entier.
-        if (locationReady) map?.locationComponent?.cameraMode = CameraMode.NONE
+        if (locationReady) { map?.locationComponent?.cameraMode = CameraMode.NONE; follow.stopped() }
         routePanel.post { fitRoute(r) }
     }
 
@@ -1389,6 +1411,7 @@ class MainActivity : Activity(), Nav.Listener {
             if (locationReady) {
                 m.locationComponent.paddingWhileTracking(doubleArrayOf(0.0, 0.0, 0.0, 0.0), 0)
                 m.locationComponent.cameraMode = CameraMode.NONE
+                follow.stopped()
                 m.locationComponent.renderMode = idleRenderMode()
             }
             m.animateCamera(CameraUpdateFactory.tiltTo(0.0))
@@ -1779,7 +1802,7 @@ class MainActivity : Activity(), Nav.Listener {
     }
 
     private fun showOnMap(lat: Double, lon: Double) {
-        if (navigating && locationReady) map?.locationComponent?.cameraMode = CameraMode.NONE
+        if (navigating && locationReady) { map?.locationComponent?.cameraMode = CameraMode.NONE; follow.stopped() }
         lastGestureAt = System.currentTimeMillis() + 12_000 // on laisse le temps de regarder
         map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(lat, lon), 16.0))
     }
@@ -2670,7 +2693,8 @@ class MainActivity : Activity(), Nav.Listener {
         Sheet(this).title("❓  Aide et nouveautés", "GPS Perso · version ${BuildConfig.VERSION_NAME}")
             .sectionTitle("Nouveautés")
             .text(
-                "↶ Erreur de route : si faire demi-tour est plus rapide que continuer, l'appli dit « Faites demi-tour dès que possible » (bandeau rouge, téléphone et Android Auto). Si le nouvel itinéraire rallonge le trajet, elle annonce combien de minutes en plus (bandeau orange).\n" +
+                "📍 Guidage : votre position reste bien visible, centrée dans le bas de la carte (téléphone et Android Auto). Elle pouvait rester en haut, cachée derrière le bandeau de direction, quand le guidage démarrait juste après l'aperçu du trajet.\n" +
+                    "↶ Erreur de route : si faire demi-tour est plus rapide que continuer, l'appli dit « Faites demi-tour dès que possible » (bandeau rouge, téléphone et Android Auto). Si le nouvel itinéraire rallonge le trajet, elle annonce combien de minutes en plus (bandeau orange).\n" +
                     "🏙️ Vue 3D ou 2D : bouton 3D/2D à droite de la carte (et dans Affichage de la carte ; sur Android Auto à côté du Menu pendant le guidage, ou dans Réglages). En 2D la carte reste à plat, sans bâtiments en relief. Les bâtiments 3D ne scintillent plus en roulant (ombrage fixe quand la carte tourne, bâtiments opaques).\n" +
                     "🔎 Recherche : les numéros de rue sont pris en compte (Base Adresse Nationale, le guidage va devant le bon numéro, position estimée entre les voisins s'il manque), et on trouve les sociétés et commerces par leur nom (annuaire des entreprises, OpenStreetMap, et Google ou HERE si une clé est saisie). Pareil sur Android Auto, dans l'agenda et avec « Ok Google, va à … ».\n" +
                     "🙋 Plus interactif : « Police toujours là ? » Oui / Non après un signalement dépassé ; trajet plus rapide proposé en cas de bouchon (Prendre / Ignorer, avec la clé TomTom) ; sur Android Auto, « Ok Google, va à … » lance le guidage dans l'appli.\n" +
