@@ -260,7 +260,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
     // ---------- Nav ----------
 
     override fun onLocation(loc: Location, first: Boolean) {
-        if (locationReady) map?.locationComponent?.forceLocationUpdate(loc)
+        if (locationReady) map?.locationComponent?.forceLocationUpdate(Heading.forMap(loc))
         updateSpeed(loc)
         if (first) applyCamera(animate = false) else maybeAutoZoom(loc)
     }
@@ -685,7 +685,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         probe.recycle()
         val phoneDensity = if (bitmapDpi > 0) bitmapDpi / 160f else carContext.resources.displayMetrics.density
         val k = (phoneDensity / density).coerceIn(0.5f, 5f) * ui
-        val opts = if (icon == null) LocationComponentOptions.builder(ctx).minZoomIconScale(1.0f * k).maxZoomIconScale(1.5f * k).build() else LocationComponentOptions.builder(ctx)
+        val opts = if (icon == null) LocationComponentOptions.builder(ctx).minZoomIconScale(0.65f * k).maxZoomIconScale(1.0f * k).build() else LocationComponentOptions.builder(ctx)
             .gpsDrawable(icon)
             .foregroundDrawable(icon)
             .foregroundDrawableStale(icon)
@@ -693,8 +693,8 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
             .backgroundDrawableStale(R.drawable.pos_none)
             .bearingDrawable(R.drawable.pos_none)
             .accuracyAlpha(0.1f)
-            .minZoomIconScale(0.9f * k)
-            .maxZoomIconScale(1.2f * k)
+            .minZoomIconScale(0.6f * k)
+            .maxZoomIconScale(0.8f * k)
             .build()
         val lc = m.locationComponent
         lc.activateLocationComponent(
@@ -706,7 +706,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         lc.isLocationComponentEnabled = true
         lc.renderMode = RenderMode.GPS
         locationReady = true
-        Nav.lastLocation?.let { lc.forceLocationUpdate(it) }
+        Nav.lastLocation?.let { lc.forceLocationUpdate(Heading.forMap(it)) }
     }
 
     /** Suivi de la position : vue inclinée et rapprochée en guidage, vue du dessus sinon. */
@@ -740,7 +740,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         // Passage en suivi : marges posées avant la transition (sinon MapLibre les ignore et la
         // voiture reste là où l'aperçu du trajet l'avait mise), puis recadrage à l'arrivée.
         follow.track(
-            m, if (nav) CameraMode.TRACKING_GPS else CameraMode.TRACKING, padding,
+            m, CameraMode.TRACKING_GPS, padding,
             if (nav) autoZoom else 15.0, autoTilt, duration
         ) { applyCamera(animate = true) }
     }

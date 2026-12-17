@@ -848,7 +848,7 @@ class MainActivity : Activity(), Nav.Listener {
         locationReady = true
         lc.renderMode = idleRenderMode()
         lastLocation?.let {
-            lc.forceLocationUpdate(it)
+            lc.forceLocationUpdate(Heading.forMap(it))
             m.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(it.latitude, it.longitude), 14.0))
         }
     }
@@ -890,7 +890,7 @@ class MainActivity : Activity(), Nav.Listener {
     }
 
     override fun onLocation(loc: Location, first: Boolean) {
-        if (locationReady) map?.locationComponent?.forceLocationUpdate(loc)
+        if (locationReady) map?.locationComponent?.forceLocationUpdate(Heading.forMap(loc))
         if (first && locationReady && !navigating) {
             map?.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(loc.latitude, loc.longitude), 14.0))
         }
@@ -2702,7 +2702,8 @@ class MainActivity : Activity(), Nav.Listener {
         Sheet(this).title("❓  Aide et nouveautés", "GPS Perso · version ${BuildConfig.VERSION_NAME}")
             .sectionTitle("Nouveautés")
             .text(
-                "💶 Péages : le prix de chaque gare est listé sous le trajet, annoncé à 1,5 km de la gare et rappelé au passage avec ce qui reste à payer (téléphone et Android Auto). Nécessite la clé HERE gratuite.\n" +
+                "🧭 Hors navigation, la carte tourne avec la voiture (cap du GPS, gardé à l'arrêt ; boussole du téléphone tant qu'on n'a pas encore roulé), sur le téléphone et sur Android Auto. La voiture est plus petite sur Android Auto.\n" +
+                    "💶 Péages : le prix de chaque gare est listé sous le trajet, annoncé à 1,5 km de la gare et rappelé au passage avec ce qui reste à payer (téléphone et Android Auto). Nécessite la clé HERE gratuite.\n" +
                     "📍 Guidage : votre position reste bien visible, centrée dans le bas de la carte (téléphone et Android Auto). Elle pouvait rester en haut, cachée derrière le bandeau de direction, quand le guidage démarrait juste après l'aperçu du trajet.\n" +
                     "↶ Erreur de route : si faire demi-tour est plus rapide que continuer, l'appli dit « Faites demi-tour dès que possible » (bandeau rouge, téléphone et Android Auto). Si le nouvel itinéraire rallonge le trajet, elle annonce combien de minutes en plus (bandeau orange).\n" +
                     "🏙️ Vue 3D ou 2D : bouton 3D/2D à droite de la carte (et dans Affichage de la carte ; sur Android Auto à côté du Menu pendant le guidage, ou dans Réglages). En 2D la carte reste à plat, sans bâtiments en relief. Les bâtiments 3D ne scintillent plus en roulant (ombrage fixe quand la carte tourne, bâtiments opaques).\n" +

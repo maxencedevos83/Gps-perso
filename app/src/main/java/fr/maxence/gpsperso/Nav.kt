@@ -242,6 +242,7 @@ object Nav : LocationListener {
     @SuppressLint("MissingPermission")
     fun startLocation() {
         if (locating || !hasLocationPermission()) return
+        Heading.init(app)
         val lm = app.getSystemService(Context.LOCATION_SERVICE) as LocationManager
         val providers = lm.getProviders(true)
         locating = true
@@ -279,6 +280,7 @@ object Nav : LocationListener {
         fusedClient = null
         (app.getSystemService(Context.LOCATION_SERVICE) as LocationManager).removeUpdates(this)
         locating = false
+        Heading.stop()
     }
 
     override fun onLocationChanged(location: Location) {
