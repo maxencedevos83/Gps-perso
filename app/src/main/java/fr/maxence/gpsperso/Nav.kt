@@ -78,6 +78,8 @@ object Nav : LocationListener {
         fun onEtaChanged() {}
         fun onMessage(text: String) {}
         fun onSpeedLimit(limit: Int?) {}
+        /** Route où l'on roule (autoroute, voie rapide, nationale...), pour le panneau à l'écran. */
+        fun onRoad(road: Road?) {}
         fun onAltitude(meters: Int?) {}
         fun onCity(name: String?) {}
         /** Prochaine aire sur autoroute (« 🅿️ Aire 12 km »), null hors autoroute. */
@@ -131,6 +133,7 @@ object Nav : LocationListener {
     var lastLocation: Location? = null; private set
     /** Vitesse maximale de la route actuelle (km/h), si connue. */
     var speedLimit: Int? = null; private set
+    var road: Road? = null; private set
     /** Altitude du sol (m) sous la position actuelle. */
     var altitude: Int? = null; private set
     private var altitudeAt: Location? = null
@@ -310,6 +313,11 @@ object Nav : LocationListener {
             if (limit != speedLimit) {
                 speedLimit = limit
                 emit { it.onSpeedLimit(limit) }
+            }
+            val r = SpeedLimit.road ?: routeRoad(location)
+            if (r != road) {
+                road = r
+                emit { it.onRoad(r) }
             }
         } catch (e: Exception) { Bg.record("Erreur évitée (limitation)", e) }
         try { emit { it.onLocation(location, first) } } catch (e: Exception) { Bg.record("Erreur évitée (carte)", e) }
@@ -794,9 +802,12 @@ object Nav : LocationListener {
     private fun showAlert(alert: Alert?, distance: Double?) {
         val previous = currentAlert
         currentAlert = if (alert != null && distance != null) alert to distance else null
-        // Signalement que l'on vient de dépasser (il était tout proche puis a disparu) : on demande s'il est toujours là
+        // Signalement que l'on vient de dépasser (il était tout proche puis a disparu) : on demande s'il est toujours là.
+        // Jamais pour les zones de danger importées : on les garde toutes, sans poser la question.
         if (previous != null && (alert == null || alert.id != previous.first.id) && previous.second < 250 &&
-            previous.first.type in AlertType.reportable && spoken.add("c-${previous.first.id}")) {
+            previous.first.type in AlertType.reportable && !isDangerZone(previous.first) &&
+            !(previous.first.type == AlertType.DANGER && previous.first.source != "moi") &&
+            spoken.add("c-${previous.first.id}")) {
             val passed = previous.first
             emit { it.onAlertPassed(passed) }
         }
@@ -888,6 +899,17 @@ object Nav : LocationListener {
     }
 
     @Volatile private var ignoredCache: Set<String> = emptySet()
+
+    /** En guidage, sans réponse d'OSM/Valhalla : la route en cours d'après l'itinéraire (A7, N7...). */
+    private fun routeRoad(loc: Location): Road? {
+        val r = route ?: return null
+        if (!navigating) return null
+        val along = r.project(loc.latitude, loc.longitude, segmentHint).along
+        val i = r.maneuvers.indexOfLast { r.cumulative[it.beginIndex] <= along + 3 }
+        val streets = r.maneuvers.getOrNull(i)?.toStreets.orEmpty().ifEmpty { r.maneuvers.getOrNull(i + 1)?.fromStreets.orEmpty() }
+        val ref = streets.firstOrNull { Road.normRef(it) != null } ?: return null
+        return Road.classify(null, ref, speedLimit)
+    }
 
     fun isDangerZone(a: Alert) = a.description?.contains("zone de danger", ignoreCase = true) == true
 
