@@ -40,6 +40,12 @@ object Nav : LocationListener {
     private const val ETA_REFRESH_MS = 10 * 60_000L
     private const val FASTER_CHECK_MS = 5 * 60_000L
     private const val FASTER_SNOOZE_MS = 15 * 60_000L
+    /** Retard trafic (TomTom) sur le trajet suivi à partir duquel on parle de bouchon. */
+    private const val JAM_DELAY_S = 300.0
+    /** Distance devant soi où un accident, une route fermée ou un bouchon justifie de changer. */
+    private const val MAJOR_AHEAD_M = 50_000.0
+    /** Écart entre deux points de passage imposés pour rester sur le trajet choisi. */
+    private const val KEEP_SPACING_M = 15_000.0
 
     /** État du guidage à un instant donné. */
     class Progress(
@@ -156,6 +162,7 @@ object Nav : LocationListener {
     /** Itinéraire quitté et distance restante dessus, pour mesurer l'allongement. */
     private var leftRoute: Route? = null
     private var leftRemaining = 0.0
+    private var leftAlong = 0.0
 
     /** Durée de référence (trafic compris si dispo) pour une distance restante de référence. */
     var etaSeconds = 0.0; private set
@@ -337,6 +344,9 @@ object Nav : LocationListener {
         if (place.name != "Point sur la carte") recentStore.add(place)
         stop = null
         startWhenReady = autoStart
+        fasterDeclinedAt = 0L
+        declinedCauses = emptySet()
+        declinedDelay = 0.0
         computeRoute(loc, place, isReroute = false)
         return true
     }
@@ -364,7 +374,25 @@ object Nav : LocationListener {
     private var routeGen = 0
     private var rerouteStartedAt = 0L
 
-    private fun computeRoute(from: Location, to: Place, isReroute: Boolean, offRoute: Boolean = false) {
+    /**
+     * Points de passage pris sur le trajet quitté, pour qu'un recalcul hors itinéraire rejoigne
+     * le trajet choisi au lieu de repartir sur le plus rapide. Le premier est à 2 km devant,
+     * les suivants tous les [KEEP_SPACING_M] (18 au plus, limite de Valhalla), jusqu'à 2 km de l'arrivée.
+     */
+    private fun keepPoints(r: Route, along: Double): List<Net.Through> {
+        val start = along + 2000
+        val end = r.totalDistance - 2000
+        if (end - start < 2000) return emptyList()
+        val n = (((end - start) / KEEP_SPACING_M).toInt() + 1).coerceIn(1, 18)
+        val step = if (n > 1) (end - start) / (n - 1) else 0.0
+        return (0 until n).map { k ->
+            val p = r.placeAt(start + step * k)
+            val seg = r.project(p.lat, p.lon).segment
+            Net.Through(p.lat, p.lon, r.bearingAt(seg))
+        }
+    }
+
+    private fun computeRoute(from: Location, to: Place, isReroute: Boolean, offRoute: Boolean = false, keep: List<Net.Through> = emptyList()) {
         rerouting = true
         rerouteStartedAt = System.currentTimeMillis()
         val gen = ++routeGen
@@ -377,13 +405,19 @@ object Nav : LocationListener {
         // sauf à vive allure (voie rapide, où le demi-tour est impossible).
         val backward = if (offRoute && heading != null && from.speed < UTURN_MAX_SPEED) uTurnIo.submit(java.util.concurrent.Callable<Route?> {
             try {
-                Net.routes(from.latitude, from.longitude, to.lat, to.lon, (heading + 180f) % 360f, via, 0, timeoutMs = 12_000).firstOrNull()
+                Net.routes(from.latitude, from.longitude, to.lat, to.lon, (heading + 180f) % 360f, via, 0, timeoutMs = 12_000, through = keep).firstOrNull()
             } catch (e: Exception) { null }
         }) else null
         routeIo.execute {
             val list = try {
-                Net.routes(from.latitude, from.longitude, to.lat, to.lon, heading, via, if (withOptions) 2 else 0,
-                    timeoutMs = if (isReroute) 15_000 else 30_000).ifEmpty { throw java.io.IOException("aucun trajet") }
+                try {
+                    Net.routes(from.latitude, from.longitude, to.lat, to.lon, heading, via, if (withOptions) 2 else 0,
+                        timeoutMs = if (isReroute) 15_000 else 30_000, through = keep)
+                } catch (e: Exception) {
+                    // Points de passage impossibles à relier (route fermée…) : trajet libre.
+                    if (keep.isEmpty()) throw e
+                    Net.routes(from.latitude, from.longitude, to.lat, to.lon, heading, via, 0, timeoutMs = 15_000)
+                }.ifEmpty { throw java.io.IOException("aucun trajet") }
             } catch (e: Exception) {
                 main.post {
                     if (gen != routeGen) return@post
@@ -606,8 +640,12 @@ object Nav : LocationListener {
             if (uTurnManeuver == null) {
                 leftRoute = r
                 leftRemaining = (r.totalDistance - p.along).coerceAtLeast(0.0)
+                leftAlong = p.along
             }
-            computeRoute(loc, dest, isReroute = true, offRoute = true)
+            // On rejoint le trajet choisi (pas le plus rapide) : points de passage pris sur le trajet quitté.
+            val kept = leftRoute
+            val keep = if (stop == null && kept != null) keepPoints(kept, if (kept === r) p.along else leftAlong) else emptyList()
+            computeRoute(loc, dest, isReroute = true, offRoute = true, keep = keep)
         }
 
         stop?.let { st ->
@@ -1063,11 +1101,19 @@ object Nav : LocationListener {
     var fasterRoute: Route? = null; private set
     private var lastFasterCheckAt = 0L
     private var fasterDeclinedAt = 0L
+    /** Causes (incidents, retard) de la proposition affichée, puis de la dernière refusée. */
+    private var offerCauses: Set<String> = emptySet()
+    private var offerDelay = 0.0
+    private var declinedCauses: Set<String> = emptySet()
+    private var declinedDelay = 0.0
 
     /**
-     * Toutes les 5 minutes en guidage (trafic TomTom actif) : Valhalla propose d'autres trajets depuis
-     * la position, TomTom donne leur durée avec le trafic et celle du trajet suivi. Si l'un fait gagner
-     * au moins 5 minutes (et 8 %), on le propose (Accepter / Ignorer). Fil principal.
+     * Toutes les 5 minutes en guidage (trafic TomTom actif). Le trajet choisi est gardé : on ne cherche
+     * mieux que s'il y a un bouchon (retard TomTom d'au moins 5 min) ou un accident, une route fermée
+     * ou un bouchon signalé dans les 50 km devant. Valhalla propose alors d'autres trajets depuis la
+     * position, TomTom donne leur durée avec le trafic ; si l'un fait gagner au moins 5 minutes (et 8 %),
+     * on le propose (Accepter / Ignorer). Une proposition refusée ne revient que si la situation
+     * s'aggrave (nouvel incident, ou 5 min de retard en plus). Fil principal.
      */
     private fun checkFasterRoute(loc: Location, r: Route) {
         val dest = destination ?: return
@@ -1080,9 +1126,20 @@ object Nav : LocationListener {
         val heading = if (loc.hasBearing() && loc.hasSpeed() && loc.speed > 3) loc.bearing else null
         val mine = listOf(0.25, 0.5, 0.75).map { r.placeAt(along + remaining * it) }
         val hint = segmentHint
+        val majorAhead = routeAlertsAhead(loc, 0.0, MAJOR_AHEAD_M)
+            .filter { it.first.type == AlertType.ROUTE_FERMEE || it.first.type == AlertType.ACCIDENT || it.first.type == AlertType.BOUCHON }
+        val causes = majorAhead.map { it.first.id }.toSet()
+        val wasDeclined = fasterDeclinedAt != 0L
+        val oldCauses = declinedCauses
+        val oldDelay = declinedDelay
         io.execute {
             try {
-                val current = TomTom.eta(key, loc.latitude, loc.longitude, dest.lat, dest.lon, mine).travelTime
+                val eta = TomTom.eta(key, loc.latitude, loc.longitude, dest.lat, dest.lon, mine)
+                val current = eta.travelTime
+                // Pas de bouchon ni d'incident majeur devant : on garde le trajet choisi.
+                if (eta.delay < JAM_DELAY_S && causes.isEmpty()) return@execute
+                // Déjà refusé pour la même raison : on ne redemande pas.
+                if (wasDeclined && (causes - oldCauses).isEmpty() && eta.delay < oldDelay + JAM_DELAY_S) return@execute
                 Net.avoidTolls = settings.avoidTolls
                 Net.avoidHighways = settings.avoidHighways
                 val alts = Net.routes(loc.latitude, loc.longitude, dest.lat, dest.lon, heading, emptyList(), 2, timeoutMs = 20_000)
@@ -1105,8 +1162,12 @@ object Nav : LocationListener {
                 main.post {
                     if (route !== r || !navigating || destination !== dest) return@post
                     fasterRoute = b
+                    offerCauses = causes
+                    offerDelay = eta.delay
                     val min = Math.round(saved / 60.0)
-                    say("Trajet plus rapide trouvé : $min minutes de gagnées")
+                    val why = majorAhead.minByOrNull { it.second }?.first?.type?.spoken
+                        ?: "Bouchon sur votre trajet"
+                    say("$why : trajet plus rapide trouvé, $min minutes de gagnées")
                     emit { it.onFasterRoute(b, saved.toInt()) }
                 }
             } catch (e: Exception) {
@@ -1137,6 +1198,8 @@ object Nav : LocationListener {
         if (fasterRoute == null) return
         fasterRoute = null
         fasterDeclinedAt = System.currentTimeMillis()
+        declinedCauses = declinedCauses + offerCauses
+        declinedDelay = maxOf(declinedDelay, offerDelay)
     }
 
     /** Toutes les minutes : incidents et heure d'arrivée rafraîchis selon les besoins. */
