@@ -2817,6 +2817,7 @@ class MainActivity : Activity(), Nav.Listener {
             .sectionTitle("Nouveautés")
             .text(
                 "📞 Appels : quand ça sonne, un bouton vert « Décrocher » (et un rouge ✕ pour refuser) apparaît en bas à droite de la carte ; pendant l'appel, le même bouton devient rouge « Raccrocher ». Appui long : écran d'appel du téléphone. Autorisez « Passer et gérer des appels » au démarrage.\n" +
+                "🛣️ Votre itinéraire est gardé : après une erreur de route, le recalcul vous ramène sur le trajet que vous aviez choisi (plus sur le plus rapide). Un autre trajet n'est proposé qu'en cas de bouchon (5 min de retard ou plus), d'accident ou de route fermée devant vous, et une fois ignoré il ne revient que si la situation s'aggrave.\n" +
                 "📍 Carte du téléphone allégée : les boutons Maison, Adresses récentes et Recentrer sont réunis dans un seul bouton bleu 📍 à droite (appui long = aller directement à la maison).\n" +
                 "🎵 Bouton musique (vert) à droite de la carte sur le téléphone : au choix Spotify (le guidage continue en fond) ou RMC en direct, écoutée dans le GPS. Les annonces baissent le son.\n" +
                 "🧭 Hors navigation, la carte tourne avec la voiture (cap du GPS, gardé à l'arrêt ; boussole du téléphone tant qu'on n'a pas encore roulé), sur le téléphone et sur Android Auto. La voiture est plus petite sur Android Auto.\n" +
