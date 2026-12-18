@@ -235,11 +235,9 @@ class MainActivity : Activity(), Nav.Listener {
                 setDestination(it)
             }
         }
-        findViewById<View>(R.id.btnRecenter).setOnClickListener { recenter() }
         findViewById<View>(R.id.btnReport).setOnClickListener { showReportDialog() }
-        findViewById<View>(R.id.btnHome).setOnClickListener { goHome() }
-        findViewById<View>(R.id.btnHome).setOnLongClickListener { showHomeSettings(); true }
-        findViewById<View>(R.id.btnRecents).setOnClickListener { showRecents() }
+        findViewById<View>(R.id.btnPlaces).setOnClickListener { showPlacesMenu() }
+        findViewById<View>(R.id.btnPlaces).setOnLongClickListener { goHome(); true }
         findViewById<View>(R.id.btnMute).setOnClickListener { showMuteMenu() }
         findViewById<View>(R.id.btnSpotify).setOnClickListener { showMusicMenu() }
         updateMuteButton()
@@ -2330,6 +2328,16 @@ class MainActivity : Activity(), Nav.Listener {
 
     // ---------- Maison et adresses récentes ----------
 
+    /** Un seul bouton 📍 à droite de la carte : maison, adresses récentes et recentrage GPS. */
+    private fun showPlacesMenu() {
+        Sheet(this).title("📍  Aller à")
+            .item("🏠", "Maison", if (settings.hasHome) settings.homeName else "Pas encore définie : touchez pour l'enregistrer", "#E8F0FE") { goHome() }
+            .item("🕘", "Adresses récentes", "Les dernières destinations", "#F1F3F4") { showRecents() }
+            .item("◎", "Recentrer sur ma position", "La carte revient aussi seule après 7 s", "#E6F4EA") { recenter() }
+            .item("✏️", "Modifier ma maison", null, "#F1F3F4") { showHomeSettings() }
+            .show()
+    }
+
     private fun goHome() {
         if (!settings.hasHome) {
             showHomeSettings()
@@ -2766,6 +2774,7 @@ class MainActivity : Activity(), Nav.Listener {
             .sectionTitle("Nouveautés")
             .text(
                 "🔉 Bouton musique : réglage du volume de Spotify et de la radio. Pendant une alerte radar ou danger, la musique se coupe le temps de l'annonce pour bien l'entendre (ou seulement baissée, au choix dans ce menu). La radio baisse aussi plus fort pendant les consignes.\n" +
+                "📍 Carte du téléphone allégée : les boutons Maison, Adresses récentes et Recentrer sont réunis dans un seul bouton bleu 📍 à droite (appui long = aller directement à la maison).\n" +
                 "🎵 Bouton musique (vert) à droite de la carte sur le téléphone : au choix Spotify (le guidage continue en fond) ou RMC en direct, écoutée dans le GPS. Les annonces baissent le son.\n" +
                 "🧭 Hors navigation, la carte tourne avec la voiture (cap du GPS, gardé à l'arrêt ; boussole du téléphone tant qu'on n'a pas encore roulé), sur le téléphone et sur Android Auto. La voiture est plus petite sur Android Auto.\n" +
                     "💶 Péages : le prix de chaque gare est listé sous le trajet, annoncé à 1,5 km de la gare et rappelé au passage avec ce qui reste à payer (téléphone et Android Auto). Nécessite la clé HERE gratuite.\n" +
