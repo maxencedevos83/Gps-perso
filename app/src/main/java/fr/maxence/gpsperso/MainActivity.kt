@@ -72,6 +72,7 @@ class MainActivity : Activity(), Nav.Listener {
         private const val REQ_CALENDAR = 2
         private const val REQ_IMPORT = 3
         private const val REQ_NOTIF = 4
+        private const val REQ_CALLS = 5
     }
 
     private lateinit var mapView: MapView
@@ -240,6 +241,12 @@ class MainActivity : Activity(), Nav.Listener {
         findViewById<View>(R.id.btnRecents).setOnClickListener { showRecents() }
         findViewById<View>(R.id.btnMute).setOnClickListener { showMuteMenu() }
         findViewById<View>(R.id.btnSpotify).setOnClickListener { showMusicMenu() }
+        findViewById<View>(R.id.btnCall).setOnClickListener { onCallButton() }
+        findViewById<View>(R.id.btnCall).setOnLongClickListener { Calls.showCallScreen(this); true }
+        findViewById<View>(R.id.btnCallDecline).setOnClickListener {
+            if (!Calls.hangUp(this)) toast("Impossible de refuser l'appel depuis le GPS")
+            main.postDelayed({ updateCallBar() }, 300)
+        }
         updateMuteButton()
         findViewById<View>(R.id.btn3d).setOnClickListener {
             toast(if (Buildings.toggle(settings)) "Vue 3D" else "Vue 2D (à plat)")
@@ -804,6 +811,8 @@ class MainActivity : Activity(), Nav.Listener {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             missing += Manifest.permission.POST_NOTIFICATIONS
         }
+        // Bouton décrocher / raccrocher pendant le guidage
+        if (!Calls.hasPermission(this)) missing += Calls.permissions
         if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), REQ_LOCATION)
     }
 
@@ -824,6 +833,11 @@ class MainActivity : Activity(), Nav.Listener {
                 toast("Sans la localisation, le GPS ne peut pas vous guider.")
             }
             if (hasCalendarPermission()) refreshAgenda()
+            updateCallBar()
+        }
+        if (requestCode == REQ_CALLS) {
+            if (Calls.hasPermission(this)) updateCallBar()
+            else toast("Sans l'autorisation « Passer et gérer des appels », le GPS ne peut pas décrocher.")
         }
         if (requestCode == REQ_CALENDAR && hasCalendarPermission()) {
             refreshAgenda()
@@ -2726,6 +2740,67 @@ class MainActivity : Activity(), Nav.Listener {
         }
     }
 
+    // ---------- Appels : décrocher / raccrocher sans quitter la carte ----------
+
+    private var activityResumed = false
+    private var callState = Calls.State.IDLE
+
+    /** Vérifie chaque seconde si ça sonne ou si on est en ligne (toutes les SIM). */
+    private val callCheck = object : Runnable {
+        override fun run() {
+            updateCallBar()
+            main.postDelayed(this, 1000)
+        }
+    }
+
+    private fun updateCallBar() {
+        val state = Calls.state(this)
+        if (state == callState && state != Calls.State.IDLE) return
+        callState = state
+        val bar = findViewById<View>(R.id.callBar)
+        val btn = findViewById<TextView>(R.id.btnCall)
+        val decline = findViewById<View>(R.id.btnCallDecline)
+        when (state) {
+            Calls.State.IDLE -> bar.visibility = View.GONE
+            Calls.State.RINGING -> {
+                bar.visibility = View.VISIBLE
+                decline.visibility = View.VISIBLE
+                btn.text = "📞  Décrocher"
+                btn.contentDescription = "Décrocher"
+                btn.setBackgroundResource(R.drawable.bg_call_green)
+            }
+            Calls.State.IN_CALL -> {
+                bar.visibility = View.VISIBLE
+                decline.visibility = View.GONE
+                btn.text = "📞  Raccrocher"
+                btn.contentDescription = "Raccrocher"
+                btn.setBackgroundResource(R.drawable.bg_call_red)
+            }
+        }
+    }
+
+    private fun onCallButton() {
+        if (!Calls.hasPermission(this)) {
+            requestPermissions(Calls.permissions, REQ_CALLS)
+            return
+        }
+        when (Calls.state(this)) {
+            Calls.State.RINGING -> {
+                if (!Calls.answer(this)) toast("Impossible de décrocher depuis le GPS")
+                // Certains téléphones ouvrent leur écran d'appel en décrochant : on revient sur la carte
+                main.postDelayed({
+                    if (!activityResumed) {
+                        startActivity(Intent(this, MainActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                }, 1500)
+            }
+            Calls.State.IN_CALL -> if (!Calls.hangUp(this)) toast("Impossible de raccrocher depuis le GPS")
+            Calls.State.IDLE -> {}
+        }
+        main.postDelayed({ updateCallBar() }, 300)
+    }
+
     // ---------- Aide ----------
 
     private fun showHelp() {
@@ -2733,6 +2808,7 @@ class MainActivity : Activity(), Nav.Listener {
         Sheet(this).title("❓  Aide et nouveautés", "GPS Perso · version ${BuildConfig.VERSION_NAME}")
             .sectionTitle("Nouveautés")
             .text(
+                "📞 Appels : quand ça sonne, un bouton vert « Décrocher » (et un rouge ✕ pour refuser) apparaît en bas à droite de la carte ; pendant l'appel, le même bouton devient rouge « Raccrocher ». Appui long : écran d'appel du téléphone. Autorisez « Passer et gérer des appels » au démarrage.\n" +
                 "🎵 Bouton musique (vert) à droite de la carte sur le téléphone : au choix Spotify (le guidage continue en fond) ou RMC en direct, écoutée dans le GPS. Les annonces baissent le son.\n" +
                 "🧭 Hors navigation, la carte tourne avec la voiture (cap du GPS, gardé à l'arrêt ; boussole du téléphone tant qu'on n'a pas encore roulé), sur le téléphone et sur Android Auto. La voiture est plus petite sur Android Auto.\n" +
                     "💶 Péages : le prix de chaque gare est listé sous le trajet, annoncé à 1,5 km de la gare et rappelé au passage avec ce qui reste à payer (téléphone et Android Auto). Nécessite la clé HERE gratuite.\n" +
@@ -3241,17 +3317,23 @@ class MainActivity : Activity(), Nav.Listener {
 
     // ---------- Cycle de vie de la carte ----------
 
-    override fun onStart() { super.onStart(); mapView.onStart() }
+    override fun onStart() {
+        super.onStart()
+        mapView.onStart()
+        main.removeCallbacks(callCheck)
+        main.post(callCheck)
+    }
     override fun onResume() {
         super.onResume()
+        activityResumed = true
         mapView.onResume()
         refreshAgenda()
         updateMuteButton()
         main.removeCallbacks(nightCheck)
         main.post(nightCheck)
     }
-    override fun onPause() { super.onPause(); mapView.onPause(); main.removeCallbacks(nightCheck) }
-    override fun onStop() { super.onStop(); mapView.onStop() }
+    override fun onPause() { super.onPause(); activityResumed = false; mapView.onPause(); main.removeCallbacks(nightCheck) }
+    override fun onStop() { super.onStop(); mapView.onStop(); main.removeCallbacks(callCheck) }
     override fun onLowMemory() { super.onLowMemory(); mapView.onLowMemory() }
 
     override fun onSaveInstanceState(outState: Bundle) {
