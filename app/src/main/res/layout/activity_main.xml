@@ -526,25 +526,16 @@
                 android:orientation="vertical">
 
                 <TextView
-                    android:id="@+id/btnHome"
+                    android:id="@+id/btnPlaces"
                     android:layout_width="52dp"
                     android:layout_height="52dp"
                     android:background="@drawable/bg_round_blue"
+                    android:contentDescription="Maison, adresses récentes, recentrer"
                     android:elevation="6dp"
                     android:gravity="center"
-                    android:text="🏠"
+                    android:text="📍"
                     android:textSize="22sp" />
 
-                <TextView
-                    android:id="@+id/btnRecents"
-                    android:layout_width="52dp"
-                    android:layout_height="52dp"
-                    android:layout_marginTop="12dp"
-                    android:background="@drawable/bg_round"
-                    android:elevation="4dp"
-                    android:gravity="center"
-                    android:text="🕘"
-                    android:textSize="22sp" />
 
                 <TextView
                     android:id="@+id/btn3d"
@@ -582,17 +573,6 @@
                     android:text="🎵"
                     android:textSize="22sp" />
 
-                <TextView
-                    android:id="@+id/btnRecenter"
-                    android:layout_width="52dp"
-                    android:layout_height="52dp"
-                    android:layout_marginTop="12dp"
-                    android:background="@drawable/bg_round"
-                    android:elevation="4dp"
-                    android:gravity="center"
-                    android:text="◎"
-                    android:textColor="#1A73E8"
-                    android:textSize="26sp" />
 
                 <TextView
                     android:id="@+id/btnReport"
