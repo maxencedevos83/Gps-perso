@@ -356,6 +356,7 @@ class MainActivity : Activity(), Nav.Listener {
             onAltitude(Nav.altitude)
             onSpeedLimit(Nav.speedLimit)
             onCity(Nav.city)
+            onRoad(Nav.road)
         }
     }
 
@@ -1213,6 +1214,16 @@ class MainActivity : Activity(), Nav.Listener {
         }
     }
 
+    /** Panneau de la route actuelle, et couleur du bandeau de guidage qui va avec. */
+    override fun onRoad(road: Road?) {
+        val v = findViewById<RoadSignView>(R.id.roadSign)
+        v.road = road
+        v.visibility = if (road?.worthShowing == true) View.VISIBLE else View.GONE
+        lastProgress?.let { if (navigating) onProgress(it) }
+    }
+
+    private var lastProgress: Nav.Progress? = null
+
     override fun onSpeedLimit(limit: Int?) {
         val v = findViewById<TextView>(R.id.speedLimit)
         if (limit == null) v.visibility = View.GONE else {
@@ -1422,14 +1433,16 @@ class MainActivity : Activity(), Nav.Listener {
     }
 
     override fun onProgress(p: Nav.Progress) {
+        lastProgress = p
         p.maneuver?.let { man ->
             val dist = p.maneuverDistance
             maneuverArrow.text = man.arrow
             // Demi-tour conseillé : pas de distance, c'est « dès que possible ».
             maneuverDistance.text = if (Nav.uTurnPending && man.type == 13) "Demi-tour" else Geo.formatDistance(dist)
             maneuverText.text = man.instruction
-            // Couleur des panneaux français : bleu autoroute, vert route nationale
-            val color = Color.parseColor(man.signColor ?: "#0F7B4B")
+            // Couleur des panneaux français, d'après la route où l'on roule : bleu sur autoroute,
+            // vert sur voie rapide et nationale, gris foncé ailleurs (panneaux blancs, peu lisibles)
+            val color = Color.parseColor(Nav.road?.kind?.banner ?: man.signColor ?: "#3C4043")
             maneuverBanner.background.mutate().setTint(color)
             maneuverBanner.clipToOutline = true
             val sign = findViewById<TextView>(R.id.maneuverSign)
@@ -1597,13 +1610,8 @@ class MainActivity : Activity(), Nav.Listener {
                 verdict.setTextColor(Color.parseColor("#1B7A3E"))
             }
         }
-        findViewById<TextView>(R.id.radarIgnore).apply {
-            visibility = if (dangerZone) View.VISIBLE else View.GONE
-            setOnClickListener {
-                Nav.ignoreAlert(alert.id)
-                toast("Cette zone ne sera plus annoncée")
-            }
-        }
+        // Zones de danger : toutes gardées, plus de bouton « Leurre ? »
+        findViewById<View>(R.id.radarIgnore).visibility = View.GONE
         panel.visibility = View.VISIBLE
     }
 
@@ -2774,6 +2782,8 @@ class MainActivity : Activity(), Nav.Listener {
             .sectionTitle("Nouveautés")
             .text(
                 "🔉 Bouton musique : réglage du volume de Spotify et de la radio. Pendant une alerte radar ou danger, la musique se coupe le temps de l'annonce pour bien l'entendre (ou seulement baissée, au choix dans ce menu). La radio baisse aussi plus fort pendant les consignes.\n" +
+                "🪧 Panneau de la route où vous roulez, comme les vrais panneaux : bleu avec le pictogramme autoroute sur autoroute, vert avec la voiture des voies rapides sur voie rapide, vert sur nationale, blanc sur départementale, avec le numéro dans son cartouche (rouge A/N, jaune D). Panneau affiché en haut sur le téléphone et à gauche sur Android Auto ; sur le téléphone, le bandeau de guidage prend aussi la couleur de la route.\n" +
+                "⚠️ Zones de danger : plus aucune question « toujours là ? » ni « Leurre ? » ; toutes les zones sont gardées.\n" +
                 "🛣️ Votre itinéraire est gardé : après une erreur de route, le recalcul vous ramène sur le trajet que vous aviez choisi (plus sur le plus rapide). Un autre trajet n'est proposé qu'en cas de bouchon (5 min de retard ou plus), d'accident ou de route fermée devant vous, et une fois ignoré il ne revient que si la situation s'aggrave.\n" +
                 "📍 Carte du téléphone allégée : les boutons Maison, Adresses récentes et Recentrer sont réunis dans un seul bouton bleu 📍 à droite (appui long = aller directement à la maison).\n" +
                 "🎵 Bouton musique (vert) à droite de la carte sur le téléphone : au choix Spotify (le guidage continue en fond) ou RMC en direct, écoutée dans le GPS. Les annonces baissent le son.\n" +

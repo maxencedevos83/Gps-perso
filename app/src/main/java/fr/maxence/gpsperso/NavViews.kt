@@ -476,3 +476,138 @@ class RadarView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
         c.drawText(l.toString(), sx, sy + text.textSize * 0.36f, text)
     }
 }
+
+/**
+ * Panneau de la route où l'on roule, à la française : fond bleu sur autoroute (pictogramme
+ * autoroute), vert sur voie rapide (pictogramme voiture des routes à accès réglementé) et sur
+ * nationale, blanc sur départementale ; numéro dans son cartouche (rouge A/N, jaune D, vert E).
+ * La largeur suit le contenu, la hauteur est celle donnée par la mise en page.
+ */
+class RoadSignView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = null) : View(ctx, attrs) {
+    var road: Road? = null
+        set(value) { if (field != value) { field = value; requestLayout(); invalidate() } }
+
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
+    private val r = RectF()
+    private val path = Path()
+
+    private fun hasPicto(k: RoadKind) = k == RoadKind.MOTORWAY || k == RoadKind.EXPRESSWAY
+
+    /** Largeur voulue pour une hauteur donnée (unités : hauteur / 40). */
+    private fun widthFor(h: Int): Int {
+        val rd = road ?: return 0
+        val u = h / 40f
+        var w = 8 * u
+        if (hasPicto(rd.kind)) w += 26 * u + 6 * u
+        val ref = rd.refText
+        if (ref != null) {
+            text.textSize = 18 * u
+            w += text.measureText(ref) + 12 * u
+        } else {
+            text.textSize = 14 * u
+            w += text.measureText(rd.kind.label)
+        }
+        return (w + 8 * u).toInt() + 1
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val h = MeasureSpec.getSize(heightMeasureSpec).takeIf { it > 0 } ?: (40 * resources.displayMetrics.density).toInt()
+        setMeasuredDimension(widthFor(h), h)
+    }
+
+    override fun onDraw(c: Canvas) {
+        val rd = road ?: return
+        val h = height.toFloat()
+        val u = h / 40f
+        val white = rd.kind.panel == "#FFFFFF"
+        val ink = if (white) Color.parseColor("#202124") else Color.WHITE
+        // Panneau et son liseré intérieur
+        fill.color = Color.parseColor(rd.kind.panel)
+        r.set(0f, 0f, width.toFloat(), h)
+        c.drawRoundRect(r, 6 * u, 6 * u, fill)
+        stroke.color = ink
+        stroke.strokeWidth = 1.6f * u
+        r.inset(2.6f * u, 2.6f * u)
+        c.drawRoundRect(r, 4 * u, 4 * u, stroke)
+        if (white) {
+            stroke.color = Color.parseColor("#9AA0A6")
+            stroke.strokeWidth = 1f * u
+            r.set(0.5f * u, 0.5f * u, width - 0.5f * u, h - 0.5f * u)
+            c.drawRoundRect(r, 6 * u, 6 * u, stroke)
+        }
+        var x = 8 * u
+        val top = 7 * u
+        if (hasPicto(rd.kind)) {
+            drawPicto(c, rd.kind, x, top, u)
+            x += 26 * u + 6 * u
+        }
+        val ref = rd.refText
+        if (ref != null) {
+            text.textSize = 18 * u
+            val tw = text.measureText(ref)
+            val letter = rd.ref?.firstOrNull()
+            val (bg, fg) = when (letter) {
+                'D' -> "#FFD200" to "#202124"
+                'M' -> "#00A5C8" to "#FFFFFF"
+                'E' -> "#00843D" to "#FFFFFF"
+                else -> "#D52B1E" to "#FFFFFF"
+            }
+            r.set(x, top, x + tw + 12 * u, top + 26 * u)
+            fill.color = Color.parseColor(bg)
+            c.drawRoundRect(r, 4 * u, 4 * u, fill)
+            stroke.color = if (white) Color.parseColor("#202124") else Color.WHITE
+            stroke.strokeWidth = 1.4f * u
+            c.drawRoundRect(r, 4 * u, 4 * u, stroke)
+            text.color = Color.parseColor(fg)
+            c.drawText(ref, x + 6 * u, top + 13 * u - (text.descent() + text.ascent()) / 2, text)
+        } else {
+            text.textSize = 14 * u
+            text.color = ink
+            c.drawText(rd.kind.label, x, h / 2 - (text.descent() + text.ascent()) / 2, text)
+        }
+    }
+
+    /** Carré bleu bordé de blanc : autoroute (pont et chaussées) ou voie rapide (voiture de face). */
+    private fun drawPicto(c: Canvas, kind: RoadKind, x: Float, y: Float, u: Float) {
+        fill.color = Color.parseColor("#1D4F9F")
+        r.set(x, y, x + 26 * u, y + 26 * u)
+        c.drawRoundRect(r, 3 * u, 3 * u, fill)
+        stroke.color = Color.WHITE
+        stroke.strokeWidth = 1.3f * u
+        r.inset(1.6f * u, 1.6f * u)
+        c.drawRoundRect(r, 2 * u, 2 * u, stroke)
+        fill.color = Color.WHITE
+        if (kind == RoadKind.MOTORWAY) {
+            // Pont au-dessus des deux chaussées
+            r.set(x + 4 * u, y + 5.5f * u, x + 22 * u, y + 8.5f * u)
+            c.drawRect(r, fill)
+            stroke.strokeWidth = 2.4f * u
+            c.drawLine(x + 5.5f * u, y + 22 * u, x + 10.5f * u, y + 10 * u, stroke)
+            c.drawLine(x + 20.5f * u, y + 22 * u, x + 15.5f * u, y + 10 * u, stroke)
+            stroke.strokeWidth = 1.2f * u
+            c.drawLine(x + 13 * u, y + 22 * u, x + 13 * u, y + 10.5f * u, stroke)
+        } else {
+            // Voiture vue de face
+            path.reset()
+            path.moveTo(x + 7.5f * u, y + 12.5f * u)
+            path.lineTo(x + 9.5f * u, y + 7 * u)
+            path.lineTo(x + 16.5f * u, y + 7 * u)
+            path.lineTo(x + 18.5f * u, y + 12.5f * u)
+            path.close()
+            c.drawPath(path, fill)
+            r.set(x + 5 * u, y + 12 * u, x + 21 * u, y + 19 * u)
+            c.drawRoundRect(r, 2 * u, 2 * u, fill)
+            r.set(x + 6 * u, y + 18 * u, x + 9 * u, y + 22 * u)
+            c.drawRoundRect(r, 1 * u, 1 * u, fill)
+            r.set(x + 17 * u, y + 18 * u, x + 20 * u, y + 22 * u)
+            c.drawRoundRect(r, 1 * u, 1 * u, fill)
+            fill.color = Color.parseColor("#1D4F9F")
+            c.drawCircle(x + 8.3f * u, y + 15.3f * u, 1.4f * u, fill)
+            c.drawCircle(x + 17.7f * u, y + 15.3f * u, 1.4f * u, fill)
+            r.set(x + 10.5f * u, y + 8.5f * u, x + 15.5f * u, y + 11.5f * u)
+            c.drawRect(r, fill)
+        }
+    }
+}
