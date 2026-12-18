@@ -451,10 +451,16 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         layoutOverlays()
     }
 
-    override fun onCity(name: String?) {
+    override fun onCity(name: String?) = showCity()
+
+    override fun onRestArea(text: String?) = showCity()
+
+    /** Étiquette discrète : ville, et sur autoroute la distance de la prochaine aire. */
+    private fun showCity() {
         val v = cityView ?: return
-        if (name == null) v.visibility = View.GONE else {
-            v.text = name
+        val parts = listOfNotNull(Nav.city, RestAreas.text)
+        if (parts.isEmpty()) v.visibility = View.GONE else {
+            v.text = parts.joinToString("  ·  ")
             v.visibility = View.VISIBLE
         }
     }

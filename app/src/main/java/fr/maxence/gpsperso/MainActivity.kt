@@ -1205,10 +1205,16 @@ class MainActivity : Activity(), Nav.Listener {
         }
     }
 
-    override fun onCity(name: String?) {
+    override fun onCity(name: String?) = showCityBanner()
+
+    override fun onRestArea(text: String?) = showCityBanner()
+
+    /** Pastille du haut : ville, et sur autoroute la distance de la prochaine aire. */
+    private fun showCityBanner() {
         val v = findViewById<TextView>(R.id.cityBanner)
-        if (name == null) v.visibility = View.GONE else {
-            v.text = "📍 $name"
+        val parts = listOfNotNull(Nav.city?.let { "📍 $it" }, RestAreas.text)
+        if (parts.isEmpty()) v.visibility = View.GONE else {
+            v.text = parts.joinToString("  ·  ")
             v.visibility = View.VISIBLE
         }
     }
@@ -2733,6 +2739,7 @@ class MainActivity : Activity(), Nav.Listener {
         Sheet(this).title("❓  Aide et nouveautés", "GPS Perso · version ${BuildConfig.VERSION_NAME}")
             .sectionTitle("Nouveautés")
             .text(
+                "🅿️ Aires d'autoroute : sur autoroute, la distance de la prochaine aire s'affiche discrètement à côté de la ville (🅿️ aire de repos, ⛽ aire de service ; téléphone et Android Auto), et le point trafic parlé se termine par « Prochaine aire dans … kilomètres ».\n" +
                 "🎵 Bouton musique (vert) à droite de la carte sur le téléphone : au choix Spotify (le guidage continue en fond) ou RMC en direct, écoutée dans le GPS. Les annonces baissent le son.\n" +
                 "🧭 Hors navigation, la carte tourne avec la voiture (cap du GPS, gardé à l'arrêt ; boussole du téléphone tant qu'on n'a pas encore roulé), sur le téléphone et sur Android Auto. La voiture est plus petite sur Android Auto.\n" +
                     "💶 Péages : le prix de chaque gare est listé sous le trajet, annoncé à 1,5 km de la gare et rappelé au passage avec ce qui reste à payer (téléphone et Android Auto). Nécessite la clé HERE gratuite.\n" +

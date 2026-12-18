@@ -74,6 +74,8 @@ object Nav : LocationListener {
         fun onSpeedLimit(limit: Int?) {}
         fun onAltitude(meters: Int?) {}
         fun onCity(name: String?) {}
+        /** Prochaine aire sur autoroute (« 🅿️ Aire 12 km »), null hors autoroute. */
+        fun onRestArea(text: String?) {}
         fun onWeather(warnings: List<Weather.Warning>) {}
         fun onParkingChanged() {}
         fun onRouteOptions(options: List<Route>) {}
@@ -309,6 +311,7 @@ object Nav : LocationListener {
             maybeUpdateCity(location)
             if (navigating) updateNavigation(location) else checkFreeDriveAlerts(location)
             Highway.update(location)
+            RestAreas.update(location)
             maybeLoadOsmAround(location)
             if (first) periodicRefresh()
         } catch (e: Exception) { Bg.record("Erreur évitée (guidage)", e) }
@@ -1273,6 +1276,9 @@ object Nav : LocationListener {
     // ---------- Voix ----------
 
     fun say(text: String, kind: Voice.Kind = Voice.Kind.GUIDANCE) = Voice.say(text, kind)
+
+    /** Prochaine aire changée (fil principal). */
+    fun restAreaChanged(text: String?) = emit { it.onRestArea(text) }
 
     /** Petit message à l'écran (téléphone et Android Auto). */
     fun message(text: String) = main.post { emit { it.onMessage(text) } }

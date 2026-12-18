@@ -98,7 +98,7 @@ object Highway {
             items.isNotEmpty() -> "Info trafic : " + items.joinToString(". Puis ") { (a, d) -> phrase(a, d) }
             manual || entering -> "Info trafic : rien à signaler sur les $km prochains kilomètres"
             else -> return
-        }
+        } + (RestAreas.spoken()?.let { ". $it" } ?: "")
         Nav.say(text, Voice.Kind.ALERT)
         Nav.message("🛣️ $text")
     }
