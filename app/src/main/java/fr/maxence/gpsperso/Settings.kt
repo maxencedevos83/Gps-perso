@@ -200,6 +200,11 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("highway_info", true)
         set(v) = prefs.edit().putBoolean("highway_info", v).apply()
 
+    /** Musique pendant les alertes radar/danger : "pause" (coupée le temps de l'annonce) ou "baisse" (seulement baissée). */
+    var alertMusic: String
+        get() = prefs.getString("alert_music", "pause") ?: "pause"
+        set(v) = prefs.edit().putString("alert_music", v).apply()
+
     /** Radio 107.7 : "manuel" (bouton seulement) ou "auto" (dès qu'on roule sur autoroute). */
     var radioMode: String
         get() = prefs.getString("radio_mode", "manuel") ?: "manuel"

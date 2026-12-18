@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.media.AudioManager
 import android.graphics.RectF
 import android.location.Location
 import android.location.LocationManager
@@ -28,6 +29,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
@@ -2455,11 +2457,41 @@ class MainActivity : Activity(), Nav.Listener {
 
     private fun showMusicMenu() {
         val rmcOn = Radio.playing && Radio.current?.id == Radio.rmc.id
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val volMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        val volLabel = TextView(this).apply { textSize = 15f; setTextColor(Color.parseColor("#3C4043")) }
+        fun showVol(v: Int) { volLabel.text = "🔉  Volume de la musique et de la radio : ${v * 100 / volMax.coerceAtLeast(1)} %" }
+        showVol(am.getStreamVolume(AudioManager.STREAM_MUSIC))
+        val bar = SeekBar(this).apply {
+            max = volMax
+            progress = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar, v: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0)
+                    showVol(v)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar) {}
+                override fun onStopTrackingTouch(sb: SeekBar) {}
+            })
+        }
+        val volBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(12))
+            addView(volLabel)
+            addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)))
+        }
+        val pause = settings.alertMusic == "pause"
         Sheet(this).title("🎵  Musique et radio")
+            .view(volBox)
             .item("🎧", "Spotify", "Ouvre l'appli, le guidage continue en fond", "#E3F7EA") { openSpotify() }
             .item(if (rmcOn) "⏹" else "📻", if (rmcOn) "Arrêter RMC" else "RMC en direct",
                 if (rmcOn) "En écoute" else "Écouter dans le GPS, les annonces baissent le son", "#FDE8E8") {
                 if (rmcOn) Radio.stop() else Radio.playRmc()
+            }
+            .item("📸", "Pendant les alertes radar", if (pause) "La musique se coupe le temps de l'annonce (toucher pour seulement la baisser)" else "La musique est seulement baissée (toucher pour la couper)", "#FEF7E0") {
+                settings.alertMusic = if (pause) "baisse" else "pause"
+                toast(if (pause) "Alertes : musique baissée" else "Alertes : musique coupée le temps de l'annonce")
             }
             .show()
     }
@@ -2824,6 +2856,7 @@ class MainActivity : Activity(), Nav.Listener {
         Sheet(this).title("❓  Aide et nouveautés", "GPS Perso · version ${BuildConfig.VERSION_NAME}")
             .sectionTitle("Nouveautés")
             .text(
+                "🔉 Bouton musique : réglage du volume de Spotify et de la radio. Pendant une alerte radar ou danger, la musique se coupe le temps de l'annonce pour bien l'entendre (ou seulement baissée, au choix dans ce menu). La radio baisse aussi plus fort pendant les consignes.\n" +
                 "📞 Appels : quand ça sonne, un bouton vert « Décrocher » (et un rouge ✕ pour refuser) apparaît en bas à droite de la carte ; pendant l'appel, le même bouton devient rouge « Raccrocher ». Appui long : écran d'appel du téléphone. Autorisez « Passer et gérer des appels » au démarrage.\n" +
                 "🪧 Panneau de la route où vous roulez, comme les vrais panneaux : bleu avec le pictogramme autoroute sur autoroute, vert avec la voiture des voies rapides sur voie rapide, vert sur nationale, blanc sur départementale, avec le numéro dans son cartouche (rouge A/N, jaune D). Panneau affiché en haut sur le téléphone et à gauche sur Android Auto ; sur le téléphone, le bandeau de guidage prend aussi la couleur de la route.\n" +
                 "⚠️ Zones de danger : plus aucune question « toujours là ? » ni « Leurre ? » ; toutes les zones sont gardées.\n" +

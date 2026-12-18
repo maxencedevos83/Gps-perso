@@ -58,6 +58,10 @@ object Voice : TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
     private var ready = false
     private var focusRequest: AudioFocusRequest? = null
+    /** Priorité audio tenue en mode « musique coupée » (alertes radar) plutôt que « baissée ». */
+    private var focusStrong = false
+    /** L'annonce en cours de lancement est une alerte qui doit couper la musique. */
+    private var wantStrong = false
     private val queue = LinkedList<File>()
     private var player: MediaPlayer? = null
     /** Dernière erreur de la voix Google (affichée dans les réglages). */
@@ -123,7 +127,9 @@ object Voice : TextToSpeech.OnInitListener {
 
     fun say(text: String, kind: Kind = Kind.GUIDANCE) {
         if (!::app.isInitialized || !allowed(kind)) return
+        wantStrong = kind == Kind.ALERT && settings.alertMusic == "pause"
         speak(text)
+        wantStrong = false
     }
 
     /** Essai depuis les réglages (ignore la sourdine). */
@@ -460,14 +466,21 @@ object Voice : TextToSpeech.OnInitListener {
 
     // ---------- Priorité audio : la musique baisse pendant l'annonce ----------
 
+    /**
+     * Consignes : la musique baisse (MAY_DUCK). Alertes radar/danger : la musique (Spotify, radio)
+     * se met en pause le temps de l'annonce (GAIN_TRANSIENT), sauf réglage « baisser seulement ».
+     */
     private fun requestFocus() {
-        if (focusRequest != null) return
+        val strong = wantStrong
+        if (focusRequest != null && (focusStrong || !strong)) return
+        if (focusRequest != null) abandonFocus()
         val am = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+        val req = AudioFocusRequest.Builder(if (strong) AudioManager.AUDIOFOCUS_GAIN_TRANSIENT else AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
             .setAudioAttributes(attributes)
             .build()
         am.requestAudioFocus(req)
         focusRequest = req
+        focusStrong = strong
     }
 
     private fun maybeAbandonFocus() {
@@ -479,5 +492,6 @@ object Voice : TextToSpeech.OnInitListener {
         val req = focusRequest ?: return
         (app.getSystemService(Context.AUDIO_SERVICE) as AudioManager).abandonAudioFocusRequest(req)
         focusRequest = null
+        focusStrong = false
     }
 }
