@@ -239,7 +239,7 @@ class MainActivity : Activity(), Nav.Listener {
         findViewById<View>(R.id.btnHome).setOnLongClickListener { showHomeSettings(); true }
         findViewById<View>(R.id.btnRecents).setOnClickListener { showRecents() }
         findViewById<View>(R.id.btnMute).setOnClickListener { showMuteMenu() }
-        findViewById<View>(R.id.btnSpotify).setOnClickListener { openSpotify() }
+        findViewById<View>(R.id.btnSpotify).setOnClickListener { showMusicMenu() }
         updateMuteButton()
         findViewById<View>(R.id.btn3d).setOnClickListener {
             toast(if (Buildings.toggle(settings)) "Vue 3D" else "Vue 2D (à plat)")
@@ -2421,7 +2421,19 @@ class MainActivity : Activity(), Nav.Listener {
         findViewById<TextView>(R.id.btn3d).text = if (settings.map3d) "3D" else "2D"
     }
 
-    // ---------- Spotify (téléphone uniquement) ----------
+    // ---------- Musique : Spotify ou RMC en direct (téléphone uniquement) ----------
+
+    private fun showMusicMenu() {
+        val rmcOn = Radio.playing && Radio.current?.id == Radio.rmc.id
+        Sheet(this).title("🎵  Musique et radio")
+            .item("🎧", "Spotify", "Ouvre l'appli, le guidage continue en fond", "#E3F7EA") { openSpotify() }
+            .item(if (rmcOn) "⏹" else "📻", if (rmcOn) "Arrêter RMC" else "RMC en direct",
+                if (rmcOn) "En écoute" else "Écouter dans le GPS, les annonces baissent le son", "#FDE8E8") {
+                if (rmcOn) Radio.stop() else Radio.playRmc()
+            }
+            .show()
+    }
+
 
     /** Ouvre Spotify ; le guidage continue en arrière-plan (NavService). Sinon, propose de l'installer. */
     private fun openSpotify() {
@@ -2721,7 +2733,7 @@ class MainActivity : Activity(), Nav.Listener {
         Sheet(this).title("❓  Aide et nouveautés", "GPS Perso · version ${BuildConfig.VERSION_NAME}")
             .sectionTitle("Nouveautés")
             .text(
-                "🎵 Bouton Spotify (vert) à droite de la carte sur le téléphone : il ouvre Spotify, le guidage continue en fond et la voix passe par-dessus la musique.\n" +
+                "🎵 Bouton musique (vert) à droite de la carte sur le téléphone : au choix Spotify (le guidage continue en fond) ou RMC en direct, écoutée dans le GPS. Les annonces baissent le son.\n" +
                 "🧭 Hors navigation, la carte tourne avec la voiture (cap du GPS, gardé à l'arrêt ; boussole du téléphone tant qu'on n'a pas encore roulé), sur le téléphone et sur Android Auto. La voiture est plus petite sur Android Auto.\n" +
                     "💶 Péages : le prix de chaque gare est listé sous le trajet, annoncé à 1,5 km de la gare et rappelé au passage avec ce qui reste à payer (téléphone et Android Auto). Nécessite la clé HERE gratuite.\n" +
                     "📍 Guidage : votre position reste bien visible, centrée dans le bas de la carte (téléphone et Android Auto). Elle pouvait rester en haut, cachée derrière le bandeau de direction, quand le guidage démarrait juste après l'aperçu du trajet.\n" +

@@ -558,7 +558,7 @@
                     android:layout_height="52dp"
                     android:layout_marginTop="12dp"
                     android:background="@drawable/bg_round_spotify"
-                    android:contentDescription="Ouvrir Spotify"
+                    android:contentDescription="Musique : Spotify ou RMC"
                     android:elevation="4dp"
                     android:gravity="center"
                     android:text="🎵"

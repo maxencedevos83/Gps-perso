@@ -32,6 +32,15 @@ object Radio {
         Station("sanef_est", "Sanef 107.7 · Est (A4, A26)", "https://sanef.ice.infomaniak.ch/sanef1077-est.mp3"),
     )
 
+    /** RMC en direct, lancée par le bouton musique du téléphone (hors liste des stations 107.7). */
+    val rmc = Station("rmc", "RMC en direct", "https://audio.bfmtv.com/rmcradio_128.mp3")
+
+    fun playRmc() {
+        stoppedByUser = false
+        startedAuto = false
+        start(rmc)
+    }
+
     /** Station de la région où l'on roule (découpage approximatif des réseaux). */
     fun stationFor(lat: Double, lon: Double): Station {
         val id = when {
@@ -108,7 +117,7 @@ object Radio {
 
     /** Région changée en roulant (mode automatique) : on passe à la bonne station. */
     fun maybeSwitchRegion() {
-        if (!playing || Nav.settings.radioStation != "auto") return
+        if (!playing || Nav.settings.radioStation != "auto" || current?.id == rmc.id) return
         val want = chosen() ?: return
         if (want.id != current?.id) start()
     }
@@ -146,7 +155,7 @@ object Radio {
     private fun retryLater(st: Station) {
         release()
         if (retries++ >= 5) {
-            Nav.message("Radio 107.7 : pas de réseau, lecture arrêtée")
+            Nav.message("${st.name} : pas de réseau, lecture arrêtée")
             stop()
             return
         }
