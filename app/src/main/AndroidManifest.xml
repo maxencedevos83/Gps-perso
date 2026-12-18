@@ -19,6 +19,8 @@
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <!-- Bouton Spotify du téléphone : Android 11+ exige de déclarer l'appli qu'on ouvre -->
+        <package android:name="com.spotify.music" />
     </queries>
 
     <application
