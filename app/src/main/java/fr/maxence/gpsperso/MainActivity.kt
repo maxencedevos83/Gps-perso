@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.media.AudioManager
 import android.graphics.RectF
 import android.location.Location
 import android.location.LocationManager
@@ -28,6 +29,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
@@ -2425,11 +2427,41 @@ class MainActivity : Activity(), Nav.Listener {
 
     private fun showMusicMenu() {
         val rmcOn = Radio.playing && Radio.current?.id == Radio.rmc.id
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val volMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        val volLabel = TextView(this).apply { textSize = 15f; setTextColor(Color.parseColor("#3C4043")) }
+        fun showVol(v: Int) { volLabel.text = "🔉  Volume de la musique et de la radio : ${v * 100 / volMax.coerceAtLeast(1)} %" }
+        showVol(am.getStreamVolume(AudioManager.STREAM_MUSIC))
+        val bar = SeekBar(this).apply {
+            max = volMax
+            progress = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar, v: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0)
+                    showVol(v)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar) {}
+                override fun onStopTrackingTouch(sb: SeekBar) {}
+            })
+        }
+        val volBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(12))
+            addView(volLabel)
+            addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)))
+        }
+        val pause = settings.alertMusic == "pause"
         Sheet(this).title("🎵  Musique et radio")
+            .view(volBox)
             .item("🎧", "Spotify", "Ouvre l'appli, le guidage continue en fond", "#E3F7EA") { openSpotify() }
             .item(if (rmcOn) "⏹" else "📻", if (rmcOn) "Arrêter RMC" else "RMC en direct",
                 if (rmcOn) "En écoute" else "Écouter dans le GPS, les annonces baissent le son", "#FDE8E8") {
                 if (rmcOn) Radio.stop() else Radio.playRmc()
+            }
+            .item("📸", "Pendant les alertes radar", if (pause) "La musique se coupe le temps de l'annonce (toucher pour seulement la baisser)" else "La musique est seulement baissée (toucher pour la couper)", "#FEF7E0") {
+                settings.alertMusic = if (pause) "baisse" else "pause"
+                toast(if (pause) "Alertes : musique baissée" else "Alertes : musique coupée le temps de l'annonce")
             }
             .show()
     }
@@ -2733,6 +2765,7 @@ class MainActivity : Activity(), Nav.Listener {
         Sheet(this).title("❓  Aide et nouveautés", "GPS Perso · version ${BuildConfig.VERSION_NAME}")
             .sectionTitle("Nouveautés")
             .text(
+                "🔉 Bouton musique : réglage du volume de Spotify et de la radio. Pendant une alerte radar ou danger, la musique se coupe le temps de l'annonce pour bien l'entendre (ou seulement baissée, au choix dans ce menu). La radio baisse aussi plus fort pendant les consignes.\n" +
                 "🎵 Bouton musique (vert) à droite de la carte sur le téléphone : au choix Spotify (le guidage continue en fond) ou RMC en direct, écoutée dans le GPS. Les annonces baissent le son.\n" +
                 "🧭 Hors navigation, la carte tourne avec la voiture (cap du GPS, gardé à l'arrêt ; boussole du téléphone tant qu'on n'a pas encore roulé), sur le téléphone et sur Android Auto. La voiture est plus petite sur Android Auto.\n" +
                     "💶 Péages : le prix de chaque gare est listé sous le trajet, annoncé à 1,5 km de la gare et rappelé au passage avec ce qui reste à payer (téléphone et Android Auto). Nécessite la clé HERE gratuite.\n" +
