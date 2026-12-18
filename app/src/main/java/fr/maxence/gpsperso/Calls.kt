@@ -7,12 +7,13 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.telecom.TelecomManager
+import android.telephony.TelephonyManager
 
 /**
  * Appels téléphoniques depuis le GPS : savoir si ça sonne ou si on est en ligne,
  * décrocher et raccrocher sans quitter la carte.
  *
- * On interroge TelecomManager (toutes les cartes SIM, pas seulement celle par défaut).
+ * On interroge TelephonyManager/TelecomManager (tous les appels, toutes les cartes SIM).
  * Décrocher/raccrocher demande la permission ANSWER_PHONE_CALLS (« Passer et gérer des appels »).
  * Les appels WhatsApp & co. ne passent pas par là : ils ne sont ni vus ni gérés.
  */
@@ -31,9 +32,13 @@ object Calls {
     fun state(ctx: Context): State {
         if (!hasPermission(ctx)) return State.IDLE
         val tm = telecom(ctx) ?: return State.IDLE
+        val phone = ctx.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
         return try {
+            // getCallState() (sans SIM précise) = état de tous les appels du téléphone
+            @Suppress("DEPRECATION")
+            val ringing = phone?.callState == TelephonyManager.CALL_STATE_RINGING
             when {
-                tm.isRinging -> State.RINGING
+                ringing -> State.RINGING
                 tm.isInCall -> State.IN_CALL
                 else -> State.IDLE
             }
