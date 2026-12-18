@@ -10,7 +10,7 @@ import java.util.concurrent.Executors
  */
 object SpeedLimit {
 
-    private class Way(val points: List<DoubleArray>, val limit: Int?, val forward: Int?, val backward: Int?, val oneway: Boolean)
+    private class Way(val points: List<DoubleArray>, val limit: Int?, val forward: Int?, val backward: Int?, val oneway: Boolean, val road: Road)
 
     private val io = Bg.pool("limits")
     private val traceIo = Bg.pool("trace")
@@ -32,6 +32,7 @@ object SpeedLimit {
     private var traceAt = 0L
     private var traceFrom: Location? = null
     @Volatile private var traceLimit: Int? = null
+    @Volatile private var traceRoad: Road? = null
     @Volatile private var traceOk = false
     @Volatile private var traceResultAt = 0L
 
@@ -76,16 +77,34 @@ object SpeedLimit {
         return lim[i].takeIf { it > 0 }
     }
 
+    /** Route où l'on roule (type + numéro), mise à jour par update ; null si inconnue. */
+    var road: Road? = null
+        private set
+    private var roadFoundAt = 0L
+
+    private fun updateRoad(loc: Location) {
+        val now = System.currentTimeMillis()
+        val found = (if (traceOk && now - traceResultAt < 25_000) traceRoad else null) ?: matchWay(loc)?.road
+        if (found != null) {
+            road = found
+            roadFoundAt = now
+        } else if (now - roadFoundAt > 8000) {
+            road = null
+        }
+    }
+
     /** Limite en km/h pour la position donnée, ou null si inconnue. Appelé sur le fil principal. */
     fun update(loc: Location): Int? {
+        // Le type de route vient du recalage Valhalla ou d'OpenStreetMap, même avec les limites HERE
+        maybeTrace(loc)
+        maybeLoad(loc)
+        updateRoad(loc)
         val here = matchHere(loc)
         if (here != null) {
             last = here
             lastFoundAt = System.currentTimeMillis()
             return here
         }
-        maybeTrace(loc)
-        maybeLoad(loc)
         val now0 = System.currentTimeMillis()
         val found = if (traceOk && now0 - traceResultAt < 25_000) traceLimit ?: match(loc) else match(loc)
         val now = System.currentTimeMillis()
@@ -117,7 +136,9 @@ object SpeedLimit {
         val points = trail.toList()
         traceIo.execute {
             try {
-                traceLimit = Net.matchedSpeedLimit(points)
+                val m = Net.matchedSpeedLimit(points)
+                traceLimit = m?.limit
+                traceRoad = m?.road
                 traceOk = true
                 traceResultAt = System.currentTimeMillis()
             } catch (e: Exception) {
@@ -170,7 +191,8 @@ object SpeedLimit {
                     else -> null
                 }
             val oneway = tags.optString("oneway") == "yes" || highway == "motorway" || tags.optString("junction") == "roundabout"
-            result += Way(pts, limit, parseSpeed(tags.optString("maxspeed:forward")), parseSpeed(tags.optString("maxspeed:backward")), oneway)
+            val road = Road.classify(highway, tags.optString("ref").ifBlank { tags.optString("int_ref") }, limit, tags.optString("motorroad") == "yes")
+            result += Way(pts, limit, parseSpeed(tags.optString("maxspeed:forward")), parseSpeed(tags.optString("maxspeed:backward")), oneway, road)
         }
         return result
     }
@@ -193,8 +215,16 @@ object SpeedLimit {
         }
     }
 
-    /** Route la plus proche (moins de 30 m) dans le sens de la marche. */
+    /** Limitation de la route la plus proche (moins de 30 m) dans le sens de la marche. */
     private fun match(loc: Location): Int? {
+        val w = best(loc) ?: return null
+        return (if (w.second) w.first.forward else w.first.backward) ?: w.first.limit
+    }
+
+    private fun matchWay(loc: Location): Way? = best(loc)?.first
+
+    /** Route la plus proche (moins de 30 m) dans le sens de la marche, et si on la suit dans son sens. */
+    private fun best(loc: Location): Pair<Way, Boolean>? {
         val list = ways
         if (list.isEmpty()) return null
         val heading = if (loc.hasBearing() && loc.hasSpeed() && loc.speed > 2) loc.bearing.toDouble() else null
@@ -228,6 +258,6 @@ object SpeedLimit {
             }
         }
         val w = best ?: return null
-        return (if (bestForward) w.forward else w.backward) ?: w.limit
+        return w to bestForward
     }
 }

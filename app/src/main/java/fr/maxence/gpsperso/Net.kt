@@ -26,7 +26,10 @@ object Net {
      * par Valhalla (rapide, ~1 s), qui renvoie la vitesse maximale OpenStreetMap de la route.
      * Renvoie null si la route n'a pas de limitation connue.
      */
-    fun matchedSpeedLimit(points: List<DoubleArray>): Int? {
+    /** Résultat du recalage : limitation et route (type + numéro) du tronçon où l'on roule. */
+    class Matched(val limit: Int?, val road: Road?)
+
+    fun matchedSpeedLimit(points: List<DoubleArray>): Matched? {
         val shape = JSONArray()
         points.forEach { shape.put(JSONObject().put("lat", it[0]).put("lon", it[1])) }
         val body = JSONObject()
@@ -34,7 +37,7 @@ object Net {
             .put("costing", "auto")
             .put("shape_match", "map_snap")
             .put("filters", JSONObject()
-                .put("attributes", JSONArray(listOf("edge.speed_limit", "edge.road_class", "matched.edge_index", "matched.type")))
+                .put("attributes", JSONArray(listOf("edge.speed_limit", "edge.road_class", "edge.names", "matched.edge_index", "matched.type")))
                 .put("action", "include"))
         val json = JSONObject(valhalla("trace_attributes", body.toString(), 10_000))
         val edges = json.optJSONArray("edges") ?: return null
@@ -45,9 +48,13 @@ object Net {
             if (m.optString("type") == "matched" && m.has("edge_index")) { edgeIndex = m.getInt("edge_index"); break }
         }
         val edge = edges.optJSONObject(edgeIndex) ?: return null
-        val limit = edge.optInt("speed_limit", 0)
-        if (limit in 5..200) return limit
-        return if (edge.optString("road_class") == "motorway") 130 else null
+        val roadClass = edge.optString("road_class")
+        val raw = edge.optInt("speed_limit", 0)
+        val limit = if (raw in 5..200) raw else if (roadClass == "motorway") 130 else null
+        val names = edge.optJSONArray("names")
+        val refs = (0 until (names?.length() ?: 0)).mapNotNull { names?.optString(it) }.joinToString(";")
+        val road = if (roadClass.isBlank() && refs.isBlank()) null else Road.classify(roadClass, refs, limit)
+        return Matched(limit, road)
     }
     /** Plusieurs serveurs Overpass publics : si l'un est saturé, on passe au suivant. */
     private val OVERPASS_SERVERS = listOf(
