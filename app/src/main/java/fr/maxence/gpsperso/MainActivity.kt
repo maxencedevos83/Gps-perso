@@ -2733,6 +2733,7 @@ class MainActivity : Activity(), Nav.Listener {
         Sheet(this).title("❓  Aide et nouveautés", "GPS Perso · version ${BuildConfig.VERSION_NAME}")
             .sectionTitle("Nouveautés")
             .text(
+                "🛣️ Votre itinéraire est gardé : après une erreur de route, le recalcul vous ramène sur le trajet que vous aviez choisi (plus sur le plus rapide). Un autre trajet n'est proposé qu'en cas de bouchon (5 min de retard ou plus), d'accident ou de route fermée devant vous, et une fois ignoré il ne revient que si la situation s'aggrave.\n" +
                 "🎵 Bouton musique (vert) à droite de la carte sur le téléphone : au choix Spotify (le guidage continue en fond) ou RMC en direct, écoutée dans le GPS. Les annonces baissent le son.\n" +
                 "🧭 Hors navigation, la carte tourne avec la voiture (cap du GPS, gardé à l'arrêt ; boussole du téléphone tant qu'on n'a pas encore roulé), sur le téléphone et sur Android Auto. La voiture est plus petite sur Android Auto.\n" +
                     "💶 Péages : le prix de chaque gare est listé sous le trajet, annoncé à 1,5 km de la gare et rappelé au passage avec ce qui reste à payer (téléphone et Android Auto). Nécessite la clé HERE gratuite.\n" +
