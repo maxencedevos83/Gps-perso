@@ -229,12 +229,24 @@ object Net {
     fun route(fromLat: Double, fromLon: Double, toLat: Double, toLon: Double, heading: Float?, via: List<Place> = emptyList()): Route =
         routes(fromLat, fromLon, toLat, toLon, heading, via, 0).first()
 
-    /** Itinéraire principal, puis jusqu'à [alternates] trajets différents (Valhalla). */
-    fun routes(fromLat: Double, fromLon: Double, toLat: Double, toLon: Double, heading: Float?, via: List<Place>, alternates: Int, timeoutMs: Int = 30_000): List<Route> {
+    /** Point de passage sans arrêt (pas d'annonce d'étape), pris dans le sens [heading] de la route. */
+    class Through(val lat: Double, val lon: Double, val heading: Double)
+
+    /**
+     * Itinéraire principal, puis jusqu'à [alternates] trajets différents (Valhalla).
+     * [through] : points de passage sans arrêt, après les étapes [via].
+     */
+    fun routes(fromLat: Double, fromLon: Double, toLat: Double, toLon: Double, heading: Float?, via: List<Place>, alternates: Int,
+               timeoutMs: Int = 30_000, through: List<Through> = emptyList()): List<Route> {
         val origin = JSONObject().put("lat", fromLat).put("lon", fromLon)
         if (heading != null) origin.put("heading", heading.toInt()).put("heading_tolerance", 45)
         val locations = JSONArray().put(origin)
         via.forEach { locations.put(JSONObject().put("lat", it.lat).put("lon", it.lon)) }
+        // Le cap évite d'accrocher la chaussée d'en face sur une route à deux chaussées.
+        through.forEach {
+            locations.put(JSONObject().put("lat", it.lat).put("lon", it.lon).put("type", "through")
+                .put("heading", ((it.heading % 360 + 360) % 360).toInt()).put("heading_tolerance", 60))
+        }
         locations.put(JSONObject().put("lat", toLat).put("lon", toLon))
         val body = JSONObject()
             .put("locations", locations)
