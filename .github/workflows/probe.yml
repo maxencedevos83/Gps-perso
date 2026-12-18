@@ -4,12 +4,12 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: Flux Radio VINCI Autoroutes 107.7 (annuaire radio-browser)
+      - name: Flux RMC en direct (annuaire radio-browser)
         run: |
           python3 - <<'PY'
           import urllib.request, json, urllib.parse
           seen=set()
-          for q in ("vinci autoroutes","107.7","autoroute info","sanef 107.7","radio trafic"):
+          for q in ("RMC",):
             u="https://de1.api.radio-browser.info/json/stations/byname/"+urllib.parse.quote(q)
             try:
               data=json.loads(urllib.request.urlopen(urllib.request.Request(u,headers={'User-Agent':'GPSPerso/0.1 probe'}),timeout=30).read())
