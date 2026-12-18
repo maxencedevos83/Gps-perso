@@ -68,6 +68,8 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
     private var reportButton: TextView? = null
     var onReport: (() -> Unit)? = null
     private var cityView: TextView? = null
+    /** Panneau de la route actuelle (autoroute, voie rapide, nationale...), au-dessus de la ville. */
+    private var roadSign: RoadSignView? = null
     /** Colonne en haut à droite : schéma du rond-point / de la sortie, puis fenêtre d'alerte. */
     private var panels: LinearLayout? = null
     private var junctionFrame: FrameLayout? = null
@@ -151,6 +153,8 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
             visibility = View.GONE
         }
         root.addView(cityView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ds(24)))
+        roadSign = RoadSignView(ctx).apply { visibility = View.GONE }
+        root.addView(roadSign, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ds(32)))
         layoutOverlays()
 
         pres.setContentView(root)
@@ -184,6 +188,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         Nav.lastLocation?.let { updateSpeed(it) }
         onSpeedLimit(Nav.speedLimit)
         onCity(Nav.city)
+        onRoad(Nav.road)
         Nav.currentAlert?.let { onAlert(it.first, it.second) }
     }
 
@@ -451,6 +456,12 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         layoutOverlays()
     }
 
+    override fun onRoad(road: Road?) {
+        val v = roadSign ?: return
+        v.road = road
+        v.visibility = if (road?.worthShowing == true) View.VISIBLE else View.GONE
+    }
+
     override fun onCity(name: String?) {
         val v = cityView ?: return
         if (name == null) v.visibility = View.GONE else {
@@ -509,9 +520,17 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         cityView?.layoutParams = (cityView?.layoutParams as? FrameLayout.LayoutParams)?.apply {
             gravity = Gravity.TOP or Gravity.START
             leftMargin = if (cardsLeft) dp(16) else visible.left + margin
-            topMargin = if (cardsLeft) (height * 0.74 - dp(6) - ds(24)).toInt().coerceAtLeast(0)
+            topMargin = if (cardsLeft) (this@CarMap.height * 0.74 - dp(6) - ds(24)).toInt().coerceAtLeast(0)
                 else (visible.bottom - margin - ds(24)).coerceAtLeast(0)
         }
+        roadSign?.layoutParams = (roadSign?.layoutParams as? FrameLayout.LayoutParams)?.apply {
+            gravity = Gravity.TOP or Gravity.START
+            height = ds(32)
+            leftMargin = if (cardsLeft) dp(16) else visible.left + margin
+            val cityTop = if (cardsLeft) (this@CarMap.height * 0.74 - dp(6) - ds(24)).toInt() else visible.bottom - margin - ds(24)
+            topMargin = (cityTop - dp(6) - ds(32)).coerceAtLeast(0)
+        }
+        roadSign?.requestLayout()
         cityView?.maxWidth = if (cardsLeft) (visible.left - dp(24)).coerceAtLeast(ds(80))
             else (visible.width() - 2 * margin - badgeW - dp(16)).coerceAtLeast(ds(80))
         cityView?.requestLayout()
