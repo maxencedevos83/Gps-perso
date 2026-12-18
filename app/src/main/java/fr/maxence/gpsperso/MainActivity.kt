@@ -1220,10 +1220,16 @@ class MainActivity : Activity(), Nav.Listener {
         }
     }
 
-    override fun onCity(name: String?) {
+    override fun onCity(name: String?) = showCityBanner()
+
+    override fun onRestArea(text: String?) = showCityBanner()
+
+    /** Pastille du haut : ville, et sur autoroute la distance de la prochaine aire. */
+    private fun showCityBanner() {
         val v = findViewById<TextView>(R.id.cityBanner)
-        if (name == null) v.visibility = View.GONE else {
-            v.text = "📍 $name"
+        val parts = listOfNotNull(Nav.city?.let { "📍 $it" }, RestAreas.text)
+        if (parts.isEmpty()) v.visibility = View.GONE else {
+            v.text = parts.joinToString("  ·  ")
             v.visibility = View.VISIBLE
         }
     }
@@ -2856,6 +2862,7 @@ class MainActivity : Activity(), Nav.Listener {
         Sheet(this).title("❓  Aide et nouveautés", "GPS Perso · version ${BuildConfig.VERSION_NAME}")
             .sectionTitle("Nouveautés")
             .text(
+                "🅿️ Aires d'autoroute : sur autoroute, la distance de la prochaine aire s'affiche discrètement à côté de la ville (🅿️ aire de repos, ⛽ aire de service ; téléphone et Android Auto), et le point trafic parlé se termine par « Prochaine aire dans … kilomètres ».\n" +
                 "🔉 Bouton musique : réglage du volume de Spotify et de la radio. Pendant une alerte radar ou danger, la musique se coupe le temps de l'annonce pour bien l'entendre (ou seulement baissée, au choix dans ce menu). La radio baisse aussi plus fort pendant les consignes.\n" +
                 "📞 Appels : quand ça sonne, un bouton vert « Décrocher » (et un rouge ✕ pour refuser) apparaît en bas à droite de la carte ; pendant l'appel, le même bouton devient rouge « Raccrocher ». Appui long : écran d'appel du téléphone. Autorisez « Passer et gérer des appels » au démarrage.\n" +
                 "🪧 Panneau de la route où vous roulez, comme les vrais panneaux : bleu avec le pictogramme autoroute sur autoroute, vert avec la voiture des voies rapides sur voie rapide, vert sur nationale, blanc sur départementale, avec le numéro dans son cartouche (rouge A/N, jaune D). Panneau affiché en haut sur le téléphone et à gauche sur Android Auto ; sur le téléphone, le bandeau de guidage prend aussi la couleur de la route.\n" +
