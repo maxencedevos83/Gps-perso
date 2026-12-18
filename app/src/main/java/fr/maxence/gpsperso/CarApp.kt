@@ -352,32 +352,6 @@ class NavScreen(carContext: CarContext, private val carMap: CarMap) : Screen(car
         invalidate()
     }
 
-    private var dangerAlertedId: String? = null
-
-    /**
-     * Zone de danger : petite fenêtre d'Android Auto avec « Ne plus annoncer » (leurre), comme le
-     * bouton du téléphone. La fenêtre d'alerte elle-même est dessinée sur la carte (CarMap).
-     */
-    override fun onAlert(alert: Alert?, distance: Double?) {
-        if (alert == null || !Nav.isDangerZone(alert) || alert.id == dangerAlertedId) return
-        dangerAlertedId = alert.id
-        if (carContext.carAppApiLevel < CarAppApiLevels.LEVEL_5) return
-        val id = alert.id
-        safe {
-            val app = carContext.getCarService(AppManager::class.java)
-            val popup = androidx.car.app.model.Alert.Builder(DANGER_ALERT, CarText.create("⚠ Zone de danger"), 10_000)
-                .setSubtitle(CarText.create("Leurre ? Vous pouvez ne plus l'annoncer"))
-                .addAction(Action.Builder().setTitle("Ne plus annoncer").setOnClickListener {
-                    Nav.ignoreAlert(id)
-                    safe { app.dismissAlert(DANGER_ALERT) }
-                    CarToast.makeText(carContext, "Cette zone ne sera plus annoncée", CarToast.LENGTH_SHORT).show()
-                }.build())
-                .addAction(Action.Builder().setTitle("OK").setOnClickListener { safe { app.dismissAlert(DANGER_ALERT) } }.build())
-                .build()
-            app.showAlert(popup)
-        }
-    }
-
     /** Recalcul hors itinéraire : fenêtre « Faites demi-tour » ou « Nouvel itinéraire · +5 min ». */
     override fun onReroute(info: Nav.RerouteInfo) {
         invalidate()
