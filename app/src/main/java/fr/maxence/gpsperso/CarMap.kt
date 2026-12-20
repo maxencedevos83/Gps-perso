@@ -68,6 +68,8 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
     private var reportButton: TextView? = null
     var onReport: (() -> Unit)? = null
     private var cityView: TextView? = null
+    /** Bandeau bleu de la prochaine aire (sur autoroute), juste sous la carte de direction. */
+    private var restAreaView: TextView? = null
     /** Panneau de la route actuelle (autoroute, voie rapide, nationale...), au-dessus de la ville. */
     private var roadSign: RoadSignView? = null
     /** Colonne en haut à droite : schéma du rond-point / de la sortie, puis fenêtre d'alerte. */
@@ -155,6 +157,22 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         root.addView(cityView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ds(24)))
         roadSign = RoadSignView(ctx).apply { visibility = View.GONE }
         root.addView(roadSign, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ds(32)))
+        restAreaView = TextView(ctx).apply {
+            textSize = 15f * ui
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER_VERTICAL
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(ds(12), 0, ds(12), 0)
+            background = GradientDrawable().apply {
+                cornerRadius = ds(12).toFloat()
+                setColor(Color.parseColor("#1F5FBF"))
+                setStroke(ds(2), Color.WHITE)
+            }
+            visibility = View.GONE
+        }
+        root.addView(restAreaView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ds(36)))
         layoutOverlays()
 
         pres.setContentView(root)
@@ -188,6 +206,7 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         Nav.lastLocation?.let { updateSpeed(it) }
         onSpeedLimit(Nav.speedLimit)
         onCity(Nav.city)
+        onRestArea(RestAreas.text)
         onRoad(Nav.road)
         Nav.currentAlert?.let { onAlert(it.first, it.second) }
     }
@@ -462,16 +481,18 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
         v.visibility = if (road?.worthShowing == true) View.VISIBLE else View.GONE
     }
 
-    override fun onCity(name: String?) = showCity()
-
-    override fun onRestArea(text: String?) = showCity()
-
-    /** Étiquette discrète : ville, et sur autoroute la distance de la prochaine aire. */
-    private fun showCity() {
+    override fun onCity(name: String?) {
         val v = cityView ?: return
-        val parts = listOfNotNull(Nav.city, RestAreas.text)
-        if (parts.isEmpty()) v.visibility = View.GONE else {
-            v.text = parts.joinToString("  ·  ")
+        if (name == null) v.visibility = View.GONE else {
+            v.text = name
+            v.visibility = View.VISIBLE
+        }
+    }
+
+    override fun onRestArea(text: String?) {
+        val v = restAreaView ?: return
+        if (text == null) v.visibility = View.GONE else {
+            v.text = text
             v.visibility = View.VISIBLE
         }
     }
@@ -537,6 +558,19 @@ class CarMap(private val carContext: CarContext) : SurfaceCallback, Nav.Listener
             topMargin = (cityTop - dp(6) - ds(32)).coerceAtLeast(0)
         }
         roadSign?.requestLayout()
+        // Aire : bandeau bleu au-dessus du panneau de route, donc juste sous la carte de direction
+        // d'Android Auto (cartes à gauche), sinon en haut à gauche de la zone libre.
+        restAreaView?.layoutParams = (restAreaView?.layoutParams as? FrameLayout.LayoutParams)?.apply {
+            gravity = Gravity.TOP or Gravity.START
+            height = ds(36)
+            leftMargin = if (cardsLeft) dp(16) else visible.left + margin
+            val cityTop = if (cardsLeft) (this@CarMap.height * 0.74 - dp(6) - ds(24)).toInt() else visible.bottom - margin - ds(24)
+            topMargin = if (cardsLeft) (cityTop - dp(6) - ds(32) - dp(6) - ds(36)).coerceAtLeast(0)
+                else visible.top + margin
+        }
+        restAreaView?.maxWidth = if (cardsLeft) (visible.left - dp(24)).coerceAtLeast(ds(120))
+            else (visible.width() - 2 * margin - ds(250) - dp(8)).coerceAtLeast(ds(160))
+        restAreaView?.requestLayout()
         cityView?.maxWidth = if (cardsLeft) (visible.left - dp(24)).coerceAtLeast(ds(80))
             else (visible.width() - 2 * margin - badgeW - dp(16)).coerceAtLeast(ds(80))
         cityView?.requestLayout()

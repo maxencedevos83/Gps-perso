@@ -225,6 +225,25 @@
             </LinearLayout>
         </LinearLayout>
 
+        <!-- Sur autoroute : prochaine aire (bandeau bleu sous le bandeau de direction) -->
+        <TextView
+            android:id="@+id/restAreaBanner"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:background="@drawable/bg_aire"
+            android:elevation="4dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:paddingStart="14dp"
+            android:paddingTop="9dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="9dp"
+            android:textColor="#FFFFFF"
+            android:textSize="17sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
         <!-- Recalcul : demi-tour conseillé ou trajet rallongé (quelques secondes) -->
         <TextView
             android:id="@+id/rerouteBanner"

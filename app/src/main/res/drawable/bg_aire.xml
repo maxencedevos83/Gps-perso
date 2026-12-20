@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Bandeau des aires d'autoroute : bleu des panneaux d'aire, liseré blanc -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <solid android:color="#1F5FBF" />
+    <stroke android:width="2dp" android:color="#FFFFFF" />
+    <corners android:radius="14dp" />
+</shape>
