@@ -124,6 +124,8 @@ object Nav : LocationListener {
     private val osmIo = Bg.pool("osm")
     /** Variante « demi-tour » calculée en même temps que le recalcul normal. */
     private val uTurnIo = Bg.pool("route-demi-tour")
+    /** Tracés avec trafic (TomTom/HERE), calculés en même temps que le trajet Valhalla. */
+    private val trafficRouteIo = Bg.pool("route-trafic")
     private val main = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArrayList<Listener>()
     private val owners = HashSet<Any>()
@@ -411,16 +413,24 @@ object Nav : LocationListener {
                 Net.routes(from.latitude, from.longitude, to.lat, to.lon, (heading + 180f) % 360f, via, 0, timeoutMs = 12_000, through = keep).firstOrNull()
             } catch (e: Exception) { null }
         }) else null
+        // Nouveau trajet sans étape : on demande aussi à TomTom/HERE leurs trajets les plus rapides
+        // avec le trafic et les vitesses réelles, que Valhalla suivra (voir TrafficRoute).
+        val shaped = if (withOptions && trafficActive()) trafficRouteIo.submit(java.util.concurrent.Callable<List<Route>> {
+            trafficRoutes(from, to, heading)
+        }) else null
         routeIo.execute {
             val list = try {
-                try {
+                val plain = try {
                     Net.routes(from.latitude, from.longitude, to.lat, to.lon, heading, via, if (withOptions) 2 else 0,
                         timeoutMs = if (isReroute) 15_000 else 30_000, through = keep)
                 } catch (e: Exception) {
                     // Points de passage impossibles à relier (route fermée…) : trajet libre.
-                    if (keep.isEmpty()) throw e
-                    Net.routes(from.latitude, from.longitude, to.lat, to.lon, heading, via, 0, timeoutMs = 15_000)
-                }.ifEmpty { throw java.io.IOException("aucun trajet") }
+                    if (keep.isEmpty() && shaped == null) throw e
+                    if (keep.isEmpty()) emptyList()
+                    else Net.routes(from.latitude, from.longitude, to.lat, to.lon, heading, via, 0, timeoutMs = 15_000)
+                }
+                val traffic = try { shaped?.get(40, java.util.concurrent.TimeUnit.SECONDS) } catch (e: Exception) { null }.orEmpty()
+                mergeTrafficRoutes(traffic, plain).ifEmpty { throw java.io.IOException("aucun trajet") }
             } catch (e: Exception) {
                 main.post {
                     if (gen != routeGen) return@post
@@ -460,6 +470,45 @@ object Nav : LocationListener {
         }
     }
 
+    /**
+     * Trajets les plus rapides selon TomTom (ou HERE) avec le trafic du moment, refaits par Valhalla
+     * pour avoir les consignes. Un tracé que Valhalla n'arrive pas à suivre fidèlement est écarté.
+     */
+    private fun trafficRoutes(from: Location, to: Place, heading: Float?): List<Route> {
+        val shapes = try {
+            TrafficRoute.shapes(settings, from.latitude, from.longitude, to.lat, to.lon, heading, 2)
+        } catch (e: Exception) { emptyList() }
+        val out = ArrayList<Route>()
+        for (shape in shapes) {
+            val through = TrafficRoute.throughPoints(shape)
+            if (through.isEmpty()) continue
+            val r = try {
+                Net.routes(from.latitude, from.longitude, to.lat, to.lon, heading, emptyList(), 0, timeoutMs = 20_000, through = through).firstOrNull()
+            } catch (e: Exception) { null } ?: continue
+            // Point de passage mal accroché (bretelle, route parallèle) : détour visible sur la longueur.
+            if (shape.length > 0 && r.totalDistance > shape.length * 1.08 + 2_000) continue
+            if (out.any { TrafficRoute.overlap(it, r) > 0.9 }) continue
+            r.trafficTime = shape.travelTime
+            r.trafficDelay = shape.delay
+            out += r
+        }
+        return out
+    }
+
+    /**
+     * Trajets proposés : d'abord ceux du trafic (du plus rapide au plus lent), puis ceux de Valhalla
+     * qui passent vraiment ailleurs, trois au plus.
+     */
+    private fun mergeTrafficRoutes(traffic: List<Route>, plain: List<Route>): List<Route> {
+        if (traffic.isEmpty()) return plain
+        val list = ArrayList(traffic.sortedBy { it.trafficTime ?: it.totalTime })
+        for (p in plain) {
+            if (list.size >= 3) break
+            if (list.none { TrafficRoute.overlap(it, p) > 0.85 }) list += p
+        }
+        return list
+    }
+
     /** Limitations et prix des péages (HERE), durée avec trafic (TomTom) d'un trajet. Fil d'arrière-plan. */
     private fun enrichRoute(r: Route, from: Location, to: Place, hereVia: List<Place>, applyLimits: Boolean) {
         if (settings.hasHere) try {
@@ -472,7 +521,8 @@ object Nav : LocationListener {
         } catch (e: Exception) {
             if (applyLimits) main.post { emit { it.onMessage("HERE indisponible : ${e.message?.take(80)}") } }
         }
-        if (trafficActive() && settings.hasTomTom) try {
+        // Trajet issu d'un tracé TomTom/HERE : sa durée avec trafic est déjà connue et exacte.
+        if (r.trafficTime == null && trafficActive() && settings.hasTomTom) try {
             val eta = TomTom.eta(settings.tomtomKey, from.latitude, from.longitude, to.lat, to.lon, hereVia)
             r.trafficTime = eta.travelTime
             r.trafficDelay = eta.delay
@@ -564,6 +614,8 @@ object Nav : LocationListener {
         etaSeconds = r.totalTime
         etaDistance = r.totalDistance.coerceAtLeast(1.0)
         trafficDelay = 0.0
+        r.trafficTime?.let { etaSeconds = it }
+        r.trafficDelay?.let { trafficDelay = it }
         spoken.removeAll { it.startsWith("m-") }
         computeRouteAlerts()
         lastLocation?.let { refreshEta(it) }
@@ -1145,7 +1197,9 @@ object Nav : LocationListener {
                 if (wasDeclined && (causes - oldCauses).isEmpty() && eta.delay < oldDelay + JAM_DELAY_S) return@execute
                 Net.avoidTolls = settings.avoidTolls
                 Net.avoidHighways = settings.avoidHighways
-                val alts = Net.routes(loc.latitude, loc.longitude, dest.lat, dest.lon, heading, emptyList(), 2, timeoutMs = 20_000)
+                // Trajets les plus rapides de TomTom avec le trafic, puis alternatives Valhalla
+                val alts = trafficRoutes(loc, dest, heading) +
+                    try { Net.routes(loc.latitude, loc.longitude, dest.lat, dest.lon, heading, emptyList(), 2, timeoutMs = 20_000) } catch (e: Exception) { emptyList() }
                 var best: Route? = null
                 var bestTime = current
                 for (a in alts) {
@@ -1155,7 +1209,7 @@ object Nav : LocationListener {
                         r.project(p.lat, p.lon, hint).offRoute > 200
                     }
                     if (!differs) continue
-                    val t = TomTom.eta(key, loc.latitude, loc.longitude, dest.lat, dest.lon, a.samplePlaces()).travelTime
+                    val t = a.trafficTime ?: TomTom.eta(key, loc.latitude, loc.longitude, dest.lat, dest.lon, a.samplePlaces()).travelTime
                     if (t < bestTime) { best = a; bestTime = t }
                 }
                 val b = best ?: return@execute
