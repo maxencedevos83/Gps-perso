@@ -5,9 +5,9 @@ import android.os.Handler
 import android.os.Looper
 
 /**
- * Aires d'autoroute (OpenStreetMap : highway=rest_area et highway=services). Sur autoroute, une
- * mention discrète « 🅿️ Aire 12 km » s'ajoute à la pastille de la ville (téléphone et Android Auto),
- * et le point trafic parlé se termine par la distance de la prochaine aire.
+ * Aires d'autoroute (OpenStreetMap : highway=rest_area et highway=services). Sur autoroute, un
+ * bandeau bleu « 🅿️ Aire de Montélimar Est · 12 km » s'affiche sous le bandeau de direction
+ * (téléphone et Android Auto), et le point trafic parlé se termine par la distance de la prochaine aire.
  *
  * Pendant le guidage, les aires sont placées sur le tracé (dans notre sens de circulation : celles
  * de la chaussée d'en face, sur la gauche, sont écartées). Sans itinéraire, on prend l'aire la plus
@@ -15,7 +15,10 @@ import android.os.Looper
  */
 object RestAreas {
     class Area(val id: String, val name: String?, val lat: Double, val lon: Double, val services: Boolean) {
-        val label: String get() = (if (services) "⛽" else "🅿️") + " Aire"
+        val icon: String get() = if (services) "⛽" else "🅿️"
+        /** « Aire de Montélimar Est », ou « Aire de service » / « Aire de repos » sans nom. */
+        val title: String get() = name?.let { n -> if (n.lowercase().startsWith("aire")) n else "Aire de $n" }
+            ?: if (services) "Aire de service" else "Aire de repos"
     }
 
     /** Distance maximale affichée (m). */
@@ -40,16 +43,17 @@ object RestAreas {
 
     /** Prochaine aire devant et sa distance (m), ou null. */
     var next: Pair<Area, Double>? = null; private set
-    /** Texte affiché (« 🅿️ Aire 12 km »), null si rien à montrer. */
+    /** Texte du bandeau (« 🅿️ Aire de Montélimar Est · 12 km »), null si rien à montrer. */
     var text: String? = null; private set
 
     /** Appelé à chaque position (fil principal), après [Highway.update]. */
     fun update(loc: Location) {
         val r = Nav.route?.takeIf { Nav.navigating }
-        if (r != null) routeBox(r).let { ensureLoaded(it, it) }
-        else if (Highway.onMotorway) ensureLoaded(aroundBox(loc, 0.2), aroundBox(loc, 0.45))
+        // Petites requêtes autour de soi (~90 km), renouvelées en roulant : une seule grosse requête
+        // sur tout un long trajet échouait souvent (serveurs Overpass saturés, délai dépassé).
+        if (Highway.onMotorway || r != null) ensureLoaded(aroundBox(loc, 0.35), aroundBox(loc, 0.8))
         next = if (!Highway.onMotorway) null else if (r != null) aheadOnRoute(r, loc) else aheadFree(loc)
-        val t = next?.let { (a, d) -> "${a.label} ${Geo.formatDistance(d)}" }
+        val t = next?.let { (a, d) -> "${a.icon}  ${a.title} · ${Geo.formatDistance(d)}" }
         if (t != text) {
             text = t
             Nav.restAreaChanged(t)
@@ -70,10 +74,28 @@ object RestAreas {
             }.sortedBy { it.second }
         }
         val along = r.project(loc.latitude, loc.longitude, Nav.segmentHint).along
-        return placed.firstOrNull { it.second - along > 150 }
+        val exit = motorwayEnd(r, along)
+        return placed.firstOrNull { it.second - along > 150 && it.second < exit }
             ?.let { (a, at) -> a to (at - along) }
             ?.takeIf { it.second <= MAX_AHEAD }
     }
+
+    /**
+     * Point du trajet (m depuis le départ) où l'on quitte l'autoroute : début de la première
+     * manœuvre à venir qui mène sur une route qui n'est pas une autoroute. Les aires au-delà
+     * (routes nationales...) ne sont pas annoncées.
+     */
+    private fun motorwayEnd(r: Route, along: Double): Double {
+        for (m in r.maneuvers) {
+            val at = r.cumulative[m.beginIndex]
+            if (at <= along) continue
+            if (m.toStreets.isNotEmpty() && m.toStreets.none { isMotorway(it) }) return at
+        }
+        return Double.MAX_VALUE
+    }
+
+    private fun isMotorway(street: String) = Maneuver.MOTORWAY.matches(street) ||
+        street.contains("autoroute", ignoreCase = true) || Regex("^E ?\\d+.*").matches(street)
 
     private fun aheadFree(loc: Location): Pair<Area, Double>? {
         val heading = Nav.movingHeading(loc) ?: return next
@@ -92,14 +114,6 @@ object RestAreas {
                     Geo.sideOffset(ar.lat, ar.lon, a, b) >= -(OTHER_SIDE + d * 0.03)
             }
             .minByOrNull { it.second }
-    }
-
-    private fun routeBox(r: Route): DoubleArray {
-        val pad = 0.01
-        return doubleArrayOf(
-            r.points.minOf { it[0] } - pad, r.points.minOf { it[1] } - pad,
-            r.points.maxOf { it[0] } + pad, r.points.maxOf { it[1] } + pad,
-        )
     }
 
     /** Rectangle autour de la position : d = 0,45 ≈ 50 km. */
