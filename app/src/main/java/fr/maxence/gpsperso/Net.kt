@@ -229,7 +229,10 @@ object Net {
     private fun costingOptions(): JSONObject {
         val auto = JSONObject()
         if (avoidTolls) auto.put("use_tolls", 0.0)
-        if (avoidHighways) auto.put("use_highways", 0.0)
+        // Par défaut Valhalla est neutre (0,5) et croit qu'on roule à la limitation sur les nationales
+        // et dans les villages : il coupait par des petites routes bien plus lentes en vrai.
+        // On privilégie franchement autoroutes et voies rapides, comme Waze et Google Maps.
+        auto.put("use_highways", if (avoidHighways) 0.0 else 0.9)
         return JSONObject().put("auto", auto)
     }
 
@@ -237,7 +240,7 @@ object Net {
         routes(fromLat, fromLon, toLat, toLon, heading, via, 0).first()
 
     /** Point de passage sans arrêt (pas d'annonce d'étape), pris dans le sens [heading] de la route. */
-    class Through(val lat: Double, val lon: Double, val heading: Double)
+    class Through(val lat: Double, val lon: Double, val heading: Double, val radius: Int? = null, val tolerance: Int = 60)
 
     /**
      * Itinéraire principal, puis jusqu'à [alternates] trajets différents (Valhalla).
@@ -252,7 +255,8 @@ object Net {
         // Le cap évite d'accrocher la chaussée d'en face sur une route à deux chaussées.
         through.forEach {
             locations.put(JSONObject().put("lat", it.lat).put("lon", it.lon).put("type", "through")
-                .put("heading", ((it.heading % 360 + 360) % 360).toInt()).put("heading_tolerance", 60))
+                .put("heading", ((it.heading % 360 + 360) % 360).toInt()).put("heading_tolerance", it.tolerance)
+                .also { o -> it.radius?.let { r -> o.put("radius", r) } })
         }
         locations.put(JSONObject().put("lat", toLat).put("lon", toLon))
         val body = JSONObject()

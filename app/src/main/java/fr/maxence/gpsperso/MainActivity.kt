@@ -2862,6 +2862,7 @@ class MainActivity : Activity(), Nav.Listener {
         Sheet(this).title("❓  Aide et nouveautés", "GPS Perso · version ${BuildConfig.VERSION_NAME}")
             .sectionTitle("Nouveautés")
             .text(
+                "🚗 Itinéraires plus proches de Waze : avec une clé TomTom (ou HERE), le trajet proposé est désormais le plus rapide selon le trafic du moment et les vitesses réellement pratiquées, et plus seulement selon la carte OpenStreetMap qui coupait souvent par des nationales et des villages plus lents. Sans clé, les autoroutes et voies rapides sont nettement privilégiées. Les trajets plus rapides proposés en route profitent aussi de ce calcul.\n" +
                 "🅿️ Aires d'autoroute : sur autoroute, la distance de la prochaine aire s'affiche discrètement à côté de la ville (🅿️ aire de repos, ⛽ aire de service ; téléphone et Android Auto), et le point trafic parlé se termine par « Prochaine aire dans … kilomètres ».\n" +
                 "🔉 Bouton musique : réglage du volume de Spotify et de la radio. Pendant une alerte radar ou danger, la musique se coupe le temps de l'annonce pour bien l'entendre (ou seulement baissée, au choix dans ce menu). La radio baisse aussi plus fort pendant les consignes.\n" +
                 "📞 Appels : quand ça sonne, un bouton vert « Décrocher » (et un rouge ✕ pour refuser) apparaît en bas à droite de la carte ; pendant l'appel, le même bouton devient rouge « Raccrocher ». Appui long : écran d'appel du téléphone. Autorisez « Passer et gérer des appels » au démarrage.\n" +
